@@ -11,8 +11,9 @@ Where ISO 32000 and ``MuPDF`` read apart (measured 2026-11-27), the standard's r
 ``MuPDF``'s a selectable option, each held to ``PyMuPDF`` drawing the same image: an opacity channel under
 ``/SMaskInData 0`` (its default) is ignored -- "If present, encoded soft-mask image information shall be ignored"
 (Table 87) -- where ``MuPDF`` applies it (``jpx_opacity='mupdf'``); ``/Decode`` on an image that is no stencil mask is
-ignored -- "If the image uses the JPXDecode filter and ImageMask is false, Decode shall be ignored" (Table 87, 7.4.9)
--- where ``MuPDF`` applies it (``jpx_decode='mupdf'``), but to an image in an ``Indexed`` space, whose ``/Decode`` it
+ignored only where its dictionary states no ``/ColorSpace`` -- the Arlington model of ISO 32000-2 (D159):
+``fn:Ignore(fn:Contains(@Filter,JPXDecode) && fn:Not(fn:IsPresent(ColorSpace)) && (@ImageMask==false))`` -- where
+``MuPDF`` applies it always (``jpx_decode='mupdf'``), but to an image in an ``Indexed`` space, whose ``/Decode`` it
 ignores at every depth: an ``Indexed`` image's indices are its samples under either reading (2-bit indices
 included). 16-bit samples are rounded to 8 bits, where ``MuPDF`` truncates them (a level apart at most).
 """
@@ -71,7 +72,8 @@ CASES = {
         _gray(np.round(GRAY16 / 257).astype(np.uint8)),
         _gray((GRAY16 & 0xFF).astype(np.uint8)),  # the low byte
     ),
-    'decode-ignored': ('/ColorSpace /DeviceRGB /Decode [1 0 1 0 1 0]', jpx(RGB), RGB, 255 - RGB),  # applied
+    'decode-applied-with-space': ('/ColorSpace /DeviceRGB /Decode [1 0 1 0 1 0]', jpx(RGB), 255 - RGB, RGB),  # ignored
+    'decode-ignored-without-space': ('/Decode [1 0 1 0 1 0]', jpx(RGB), RGB, 255 - RGB),  # applied
     'opacity-as-soft-mask': (
         '/ColorSpace /DeviceRGB /SMaskInData 1',
         jpx(np.concatenate([RGB, ALPHA[..., None]], -1)),

@@ -782,3 +782,43 @@ fn a_line_of_width_0_or_under_a_tenth_of_a_pixel_is_one_pixel_wide() {
         assert_eq!(at(&r, x, 51), WHITE);
     }
 }
+
+/// A JP2 of 4 x 2 gray samples, each row 40 40 200 200, coded losslessly by `OpenJPEG` (Pillow's plugin), its space
+/// enumerated gray.
+const GRAY_JP2: &str = "0000000c6a5020200d0a870a00000014667479706a703220000000006a7032200000002d6a703268000000166968647200000002000000040001070700000000000f636f6c7201000000000011000000906a703263ff4fff510029000000000004000000020000000000000000000000040000000200000000000000000001070101ff52000c00000001000104040001ff5c00074040484850ff640025000143726561746564206279204f70656e4a5045472076657273696f6e20322e352e34ff90000a00000000001b0001ff93df802006eaff7fc7da040007c9ffd9";
+
+/// [`GRAY_JP2`] as image object 5 stating `entries`, placed 40 x 20: its first and third samples' gray levels.
+fn jp2_levels(entries: &str) -> [u8; 2] {
+    let data: Vec<u8> = (0..GRAY_JP2.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&GRAY_JP2[i..i + 2], 16).unwrap())
+        .collect();
+    let image = common::hex_stream(
+        &format!("/Type /XObject /Subtype /Image /Width 4 /Height 2 {entries}"),
+        &data,
+    )
+    .replacen(
+        " /Filter /ASCIIHexDecode",
+        " /Filter [/ASCIIHexDecode /JPXDecode]",
+        1,
+    );
+    let r = placed(&image, 40, 20, "");
+    [at(&r, 15, 80)[0], at(&r, 35, 80)[0]]
+}
+
+#[test]
+fn a_jpx_image_s_decode_is_ignored_only_where_it_states_no_color_space() {
+    // Arlington PDF model (XObjectImage.tsv, Decode): fn:Ignore(fn:Contains(@Filter,JPXDecode) &&
+    // fn:Not(fn:IsPresent(ColorSpace)) && (@ImageMask==false)).
+    assert_eq!(jp2_levels("/ColorSpace /DeviceGray"), [40, 200]);
+    assert_eq!(
+        jp2_levels("/ColorSpace /DeviceGray /Decode [1 0]"),
+        [215, 55],
+        "/ColorSpace stated: /Decode honoured"
+    );
+    assert_eq!(
+        jp2_levels("/Decode [1 0]"),
+        [40, 200],
+        "no /ColorSpace: /Decode ignored"
+    );
+}

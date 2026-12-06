@@ -583,8 +583,10 @@ def read_raster(
     drawn by the own renderer (:func:`_drawn`).
 
     The own renderer's readings where ISO 32000 and MuPDF part (PyMuPDF draws MuPDF's): a JPEG 2000 image's
-    ``/Decode`` (``jpx_decode``) and its opacity channel under ``/SMaskInData 0`` (``jpx_opacity``) are ignored, as
-    the standard says, or applied, as MuPDF applies them (an ``Indexed`` image's ``/Decode`` it ignores too); a CJK
+    ``/Decode`` (``jpx_decode``) is ignored where its dictionary states no ``/ColorSpace``, as the standard says (the
+    Arlington model of ISO 32000-2, D159), or applied, as MuPDF applies it; its opacity channel under
+    ``/SMaskInData 0`` (``jpx_opacity``) is ignored, as the standard says, or applied, as MuPDF applies it (an
+    ``Indexed`` image's ``/Decode`` is ignored under either reading); a CJK
     font that embeds no program is drawn from a fallback whose glyphs are set at their own advance (``'own'``, as
     MuPDF sets its own) or stretched across the widths the file states (``fallback_widths='stated'``).
 

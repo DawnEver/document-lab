@@ -457,8 +457,8 @@ def _running_extras(read: list[_Word], sparse: list[_Word], box: Box) -> list[_W
 
     def clear(word: _Word) -> bool:
         left, top, right, bottom = word.covers()
-        centre = (top + bottom) / 2
-        if not (centre < y0 + band or centre > y1 - band):
+        center = (top + bottom) / 2
+        if not (center < y0 + band or center > y1 - band):
             return False
         return not any(a < right and left < c and b < bottom and top < d for a, b, c, d in taken)
 

@@ -128,6 +128,7 @@ _NUMBER: Final = re.compile(r'^(?:\d+|[A-Z])(?:\.\d+)*\.?$')  # a heading's numb
 #: value such as ``(0.167)``, as no number starts with 0. Never a running line (:func:`running`); `document_lab.regions`
 #: finds equations by it.
 EQUATION_NUMBER: Final = re.compile(r'\(\s*((?:[A-Z]\.?)?[1-9]\d*(?:\.\d+)*[a-z]?)\s*\)')
+_ROMAN_PAGE: Final = re.compile(r'([^\w]*)(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})([^\w]*)')  # casefolded
 #: A way text reads along on the page (y down): a unit vector.
 type Way = tuple[float, float]
 #: The way upright text reads: its frame is the page's.
@@ -710,11 +711,14 @@ def without_running(doc: Document, found: Sequence[Running] | None = None) -> Do
 def _furniture_key(text: str) -> str:
     """``text`` as running lines are compared: case and spacing aside.
 
-    In a line without a letter (a page number, ``- 3 -``) each run of digits is one ``#``; a line of words
-    (``Section 2``) must repeat as it is, and so must an equation's number (``(12)``): pages ending in a numbered
-    equation set its number at the text's last baseline, each its own.
+    In a line without a letter (a page number, ``- 3 -``) each run of digits is one ``#``, and so is a lone roman
+    numeral (front matter's ``ii``, ``- iv -``); a line of words (``Section 2``) must repeat as it is, and so must an
+    equation's number (``(12)``): pages ending in a numbered equation set its number at the text's last baseline,
+    each its own.
     """
     text = ' '.join(text.casefold().split())
+    if _ROMAN_PAGE.fullmatch(text):
+        return _ROMAN_PAGE.sub(r'#', text)
     if any(c.isalpha() for c in text) or EQUATION_NUMBER.fullmatch(text):
         return text
     return re.sub(r'\d+', '#', text)

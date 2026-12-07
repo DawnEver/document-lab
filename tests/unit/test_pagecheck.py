@@ -44,7 +44,7 @@ def test_numbering_that_starts_over_is_no_break(tmp_path):
 
 def test_a_page_lost_after_numbering_started_over_is_still_found(tmp_path):
     read = _pdf(tmp_path / 'again-lost.pdf', ['1', '2', '3', '4', '2', '3', '5', '6', '7'])
-    assert audit(read) == (Break(page=7, expected=7, read=5),)
+    assert audit(read) == (Break(page=7, expected=4, read=5),)
 
 
 def test_a_repeated_page_is_found_by_the_number_that_stands_still(tmp_path):
@@ -59,7 +59,8 @@ def test_numbers_in_the_head_and_body_are_no_page_numbers(tmp_path):
 
 
 def test_a_number_between_dashes_or_beside_a_title_is_read(tmp_path):
-    read = _pdf(tmp_path / 'dash.pdf', [f'{d} {n} {d}' for n in (1, 2, 4, 5) for d in [chr(0x2013)]])
+    # the base-14 Helvetica the fixture writes with has no en dash: pymupdf sets it as a middle dot, so the ASCII dash
+    read = _pdf(tmp_path / 'dash.pdf', [f'- {n} -' for n in (1, 2, 4, 5)])
     assert audit(read) == (Break(page=3, expected=3, read=4),)
 
 

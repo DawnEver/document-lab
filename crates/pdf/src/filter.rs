@@ -142,9 +142,10 @@ pub fn decode(
             }
             b"Crypt" => continue, // the identity crypt filter; a named one is the security handler's, applied before
             other => {
-                return Err(Error::unsupported(format!(
-                    "unknown filter /{}",
-                    String::from_utf8_lossy(other)
+                return Err(Error::malformed(format!(
+                    "unknown filter /{}: not an ISO 32000 filter (the reader reads every standard one: {})",
+                    String::from_utf8_lossy(other),
+                    READ.join(", ")
                 )));
             }
         });
@@ -154,6 +155,21 @@ pub fn decode(
         codec: None,
     })
 }
+
+/// Every filter ISO 32000 defines, all of which [`decode`] reads (an image codec by handing it over): a name outside
+/// this list is a malformed file, not a reader gap.
+const READ: [&str; 10] = [
+    "/ASCIIHexDecode",
+    "/ASCII85Decode",
+    "/LZWDecode",
+    "/FlateDecode", // spelling-ignore-line: the PDF name
+    "/RunLengthDecode",
+    "/CCITTFaxDecode",
+    "/JBIG2Decode",
+    "/DCTDecode",
+    "/JPXDecode",
+    "/Crypt",
+];
 
 /// `/Filter` or `/DecodeParms` as a list: one value is a list of one. <!-- spelling-ignore-line: the PDF name -->
 fn list(
@@ -548,8 +564,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_filter_is_refused() {
+    fn an_unknown_filter_is_malformed_and_names_the_filters_read() {
         let refused = run(b"<< /Filter /Nope >>", b"x").unwrap_err();
-        assert_eq!(refused.kind, crate::error::Kind::Unsupported);
+        assert_eq!(refused.kind, crate::error::Kind::Malformed);
+        let message = refused.to_string();
+        assert!(message.contains("/Nope"), "{message}");
+        assert!(message.contains("/JBIG2Decode"), "{message}");
     }
 }

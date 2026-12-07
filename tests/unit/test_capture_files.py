@@ -3,13 +3,25 @@ and the pages written one image each."""
 
 import argparse
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pymupdf
 import pytest
 
+from document_lab.capture import files, win32
+from document_lab.capture.cli import page_list
 from document_lab.capture.export import PageWriter
-from document_lab.capture.files import document_window, held, listed, page_box, page_shapes, same_page
+from document_lab.capture.files import (
+    Viewer,
+    document_window,
+    go_to,
+    held,
+    listed,
+    page_box,
+    page_shapes,
+    same_page,
+)
 
 
 @dataclass(frozen=True)
@@ -190,3 +202,96 @@ def test_a_run_with_a_text_layer_refuses_a_missing_language_before_any_capture(t
     with pytest.raises(OSError, match=r"no language data for \['jpn_vert'\]: it has \['eng'\]"):
         cli.run_files(args)
     assert not (tmp_path / 'out').exists()  # refused before the run made anything
+
+
+def test_a_page_list_names_pages_and_ranges_in_the_order_given():
+    assert page_list('103,107,290-292') == (103, 107, 290, 291, 292)
+    assert page_list(' 5 , 3 ') == (5, 3)
+    assert page_list('4,4,5') == (4, 5)  # a page once
+
+
+@pytest.mark.parametrize('text', ['', '0', '-3', '5-3', 'a', '1,,2', '1-', '1.5'])
+def test_a_page_list_that_names_no_page_is_refused(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        page_list(text)
+
+
+def test_a_page_is_gone_to_by_the_viewers_chord_its_digits_enter_and_then_fitted_to_the_view(monkeypatch):
+    said = []
+    monkeypatch.setattr(win32, 'press', lambda _window, chord: said.append(('press', chord)))
+    monkeypatch.setattr(win32, 'key', lambda chord: said.append(('key', chord)))
+    monkeypatch.setattr(files.time, 'sleep', lambda _seconds: None)
+    go_to(object(), Viewer(Path('acrobat')), 107)
+    assert said == [
+        ('press', 'ctrl+shift+n'),
+        ('key', '1'),
+        ('key', '0'),
+        ('key', '7'),
+        ('key', 'enter'),
+        ('press', 'ctrl+0'),
+    ]
+
+
+def test_a_run_of_pages_jumps_to_its_first_page_once_more_before_taking_it(monkeypatch):
+    jumped = []
+    monkeypatch.setattr(files, 'go_to', lambda _window, _viewer, number: jumped.append(number))
+    monkeypatch.setattr(files, '_yield_to_user', lambda *_a: None)
+    monkeypatch.setattr(files, '_take', lambda *_a, **_k: (np.zeros((4, 4, 3), dtype=np.uint8), None))
+    monkeypatch.setattr(PageWriter, 'add', lambda self, _take: None)
+    monkeypatch.setattr(PageWriter, '__enter__', lambda self: self)
+    monkeypatch.setattr(PageWriter, '__exit__', lambda *_a: None)
+    PageWriter.pages = 0
+    files._only(
+        object(), Viewer(Path('acrobat')), Path('out.pdf'), pages=(107, 111), area=None, dpi=96.0, gate=None, park=None
+    )
+    assert jumped == [107, 107, 111]  # a warm-up jump, then each page
+
+
+def test_a_landscape_page_fitted_across_a_portrait_view_is_a_band_of_rows_and_is_found_by_them():
+    """The whole page of a landscape sheet on a portrait monitor: wide as the view, a third of its height, on black."""
+    view = _view(height=600, width=300, page=(200, 380, 0, 300), backdrop=0)
+    assert page_box(view) == (200, 380, 0, 300)
+
+
+def test_a_band_that_does_not_fill_the_view_across_is_no_page():
+    with pytest.raises(LookupError, match='whole page in view'):
+        page_box(_view(height=600, width=300, page=(200, 380, 120, 180), backdrop=0))
+
+
+def test_a_press_the_user_made_impossible_is_waited_out_and_made_again_before_anything_is_answered(monkeypatch):
+    """The user at the keyboard keeps the viewer from the front a moment: wait, never press Enter (it pages on)."""
+    calls = []
+
+    def press(_window, chord):
+        calls.append(chord)
+        if len(calls) < 3:
+            msg = 'could not be brought to the front'
+            raise OSError(msg)
+
+    keys = []
+    monkeypatch.setattr(win32, 'press', press)
+    monkeypatch.setattr(win32, 'key', keys.append)
+    waited = []
+    monkeypatch.setattr(files.time, 'sleep', waited.append)
+    files._press(object(), 'pagedown')
+    assert calls == ['pagedown'] * 3
+    assert keys == []  # no dialog was answered
+    assert waited[:2] == [files.PRESS_WAIT, files.PRESS_WAIT]
+
+
+def test_a_press_that_never_goes_in_answers_a_dialog_once_then_is_refused(monkeypatch):
+    calls = []
+
+    def press(_window, chord):
+        calls.append(chord)
+        msg = 'could not be brought to the front'
+        raise OSError(msg)
+
+    keys = []
+    monkeypatch.setattr(win32, 'press', press)
+    monkeypatch.setattr(win32, 'key', keys.append)
+    monkeypatch.setattr(files.time, 'sleep', lambda _seconds: None)
+    with pytest.raises(OSError, match='front'):
+        files._press(object(), 'pagedown')
+    assert keys == ['enter']  # a dialog of the viewer's own, answered once, after the waiting
+    assert len(calls) == files.PRESS_TRIES + 1

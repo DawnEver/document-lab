@@ -56,6 +56,10 @@ ACROBAT: Final = (
 REDRAW: Final = 1.0
 #: Times ``next`` is pressed again when the page did not turn (the viewer was drawing) before it is the end.
 TURN_TRIES: Final = 2
+#: A key the viewer could not be brought to the front for (the user at the keyboard or the mouse has the front) is tried
+#: again this many times, :data:`PRESS_WAIT` seconds apart, before a dialog of the viewer's own is assumed.
+PRESS_TRIES: Final = 5
+PRESS_WAIT: Final = 3.0
 #: A take whose height over width is off the page's by more than this share is taken again, this many times at most.
 SHAPE_TOL: Final = 0.02
 TAKE_TRIES: Final = 3
@@ -139,6 +143,10 @@ class Viewer:
     view: str = 'AVPageView'
     chords: tuple[str, ...] = ('ctrl+l', 'ctrl+0', 'home')
     next: str = 'pagedown'
+    goto: str = 'ctrl+shift+n'  # opens the box that takes a page number; Enter goes there
+    fit: str = (
+        'ctrl+0'  # fits the page shown to the view: a landscape page keeps a portrait page's zoom, and runs off it
+    )
     close: str | None = 'ctrl+w'  # closing the document rather than its window: a window killed marks a crash
 
     @classmethod
@@ -196,7 +204,9 @@ def page_box(pixels: np.ndarray) -> tuple[int, int, int, int]:
     The backdrop is the color of the view's corners -- a page fitted whole leaves them bare, beside it or above and
     below it; a pixel differing from it by :data:`PAGE_CONTRAST` is the page's, a column (then a row, within those
     columns) is when :data:`PAGE_ROWS` of it is, and the page is the widest run of those -- the view's whole width
-    when the page fits it across (a portrait screen). Refused when no page stands apart (no backdrop, or a run under
+    when the page fits it across (a portrait screen). A landscape page fitted across a portrait view is a band too short
+    for any column to differ from the backdrop through half the view: the rows are found first, then the columns.
+    Refused when no page stands apart (no backdrop, or a run under
     :data:`PAGE_SHARE` of the view), or when it runs off the top or the foot of the view but not both: a page fitted
     to the view's height fills it from top to foot, while one cut by a page break -- a ``pagedown`` that scrolled
     rather than paged -- reaches only one.
@@ -206,8 +216,12 @@ def page_box(pixels: np.ndarray) -> tuple[int, int, int, int]:
     corners = [rgb[:e, :e], rgb[:e, -e:], rgb[-e:, :e], rgb[-e:, -e:]]  # beside or above the page, as it fits the view
     backdrop = np.median(np.concatenate(corners).reshape(-1, 3), axis=0)
     differs = np.abs(rgb - backdrop).max(axis=2) > PAGE_CONTRAST
-    left, right = _widest(differs.mean(axis=0) > PAGE_ROWS, 'columns')
-    top, bottom = _widest(differs[:, left:right].mean(axis=1) > PAGE_ROWS, 'rows')
+    try:
+        left, right = _widest(differs.mean(axis=0) > PAGE_ROWS, 'columns')
+        top, bottom = _widest(differs[:, left:right].mean(axis=1) > PAGE_ROWS, 'rows')
+    except LookupError:  # a landscape page fitted across a portrait view is a band of rows: its rows, then its columns
+        top, bottom = _widest(differs.mean(axis=1) > PAGE_ROWS, 'rows')
+        left, right = _widest(differs[top:bottom].mean(axis=0) > PAGE_ROWS, 'columns')
     if (top == 0) != (bottom == len(rgb)):  # cut by one edge: two pages across a page break, the gap in view
         msg = (
             f'the page runs off the view (rows {top}..{bottom} of {len(rgb)}): the viewer is not showing one whole page'
@@ -310,19 +324,25 @@ def open_in(viewer: Viewer, pdf: Path, timeout: float, monitor: Region | None = 
 
 
 def _press(window: Window, chord: str) -> None:
-    """Press ``chord`` in ``window``; a modal dialog it put up first -- Acrobat's missing-font notice -- is answered.
+    """Press ``chord`` in ``window``, waiting out a user who has the front and answering a dialog of the viewer's own.
 
-    A dialog of the viewer's own holds the keyboard, so its window takes no key and cannot even be brought to the
-    front: Enter answers the dialog's own button, and the press goes in.
+    A window that cannot be brought to the front is the user's -- at the keyboard, or the mouse -- more often than
+    it is a modal dialog, and Enter answers a dialog but pages a full-screen viewer on when there is none: so the
+    press is made again :data:`PRESS_TRIES` times, :data:`PRESS_WAIT` seconds apart, and only then is a dialog (a
+    missing-font notice) taken to hold the keyboard, answered with Enter, and the press made once more.
     """
     from document_lab.capture import win32  # noqa: PLC0415
 
-    try:
-        win32.press(window, chord)
-    except LookupError, OSError:
-        win32.key('enter')
-        time.sleep(REDRAW)
-        win32.press(window, chord)
+    for _ in range(PRESS_TRIES):
+        try:
+            win32.press(window, chord)
+        except LookupError, OSError:
+            time.sleep(PRESS_WAIT)
+        else:
+            return
+    win32.key('enter')
+    time.sleep(REDRAW)
+    win32.press(window, chord)
 
 
 def _cleared(window: Window, viewer: Viewer) -> bool:
@@ -446,6 +466,24 @@ def _not_cleared(window: Window, viewer: Viewer) -> None:
     raise LookupError(msg)
 
 
+def go_to(window: Window, viewer: Viewer, number: int) -> None:
+    """Show page ``number`` of the document in ``window``, whole in the view.
+
+    The viewer's ``goto`` chord, the page's digits and Enter go to it; its ``fit`` chord then fits it to the view,
+    whatever its shape (a landscape page keeps a portrait page's zoom and runs off the view otherwise).
+    """
+    from document_lab.capture import win32  # noqa: PLC0415
+
+    _press(window, viewer.goto)
+    time.sleep(REDRAW)  # the box opens
+    for digit in str(number):
+        win32.key(digit)
+    win32.key('enter')
+    time.sleep(REDRAW)  # the page draws
+    _press(window, viewer.fit)  # at the zoom the pages before it were read at, a landscape page runs off the view
+    time.sleep(REDRAW)
+
+
 def page_through(
     window: Window,
     viewer: Viewer,
@@ -456,6 +494,7 @@ def page_through(
     dpi: float,
     gate: Gate | None = None,
     park: Park | None = None,
+    only: Sequence[int] | None = None,
 ) -> int:
     """Take each page ``window`` shows into ``out``, paging on to the last; how many were taken.
 
@@ -465,9 +504,41 @@ def page_through(
     viewer did not page on);
     else up to the page that paging on leaves unchanged (at most :data:`MAX_PAGES`), said so -- two blank pages in a
     row end it there.
+
+    ``only``: just these pages (1-based), each gone to directly (:func:`go_to`) and taken, in the order given: a page
+    the run lost is retaken without paging through the whole document. They are written one PDF page each.
     """
+    if only is not None:
+        return _only(window, viewer, out, pages=only, area=area, dpi=dpi, gate=gate, park=park)
     pages = len(shapes) if shapes is not None else None
     return _through(window, viewer, out, area=area, shapes=shapes, pages=pages, dpi=dpi, gate=gate, park=park)
+
+
+def _only(
+    window: Window,
+    viewer: Viewer,
+    out: Path,
+    *,
+    pages: Sequence[int],
+    area: Region | None,
+    dpi: float,
+    gate: Gate | None,
+    park: Park | None,
+) -> int:
+    """The pages ``pages`` of the document, each gone to and taken, written to ``out``."""
+    from document_lab.capture.export import PageWriter  # noqa: PLC0415
+
+    with PageWriter(out, dpi) as pdf:
+        # the first jump into a window just opened has missed (it showed the cover); a jump is idempotent: twice
+        go_to(window, viewer, pages[0])
+        for number in pages:
+            if gate is not None:
+                gate(f'{out.stem}: page {number}')
+            _yield_to_user(window, gate, park)
+            go_to(window, viewer, number)
+            take, _ = _take(window, viewer, area, None, park=park)
+            pdf.add(take)
+        return pdf.pages
 
 
 def _through(

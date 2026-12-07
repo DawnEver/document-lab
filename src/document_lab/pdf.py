@@ -96,6 +96,18 @@ Reading = Literal['standard', 'mupdf']
 FallbackWidths = Literal['own', 'stated']
 
 
+#: How the reader places an image's samples on the page: (turned a quarter, rows reversed, columns reversed).
+type Placement = tuple[bool, bool, bool]
+
+
+def _upright(rows: np.ndarray, placement: Placement) -> np.ndarray:
+    """``rows`` (height, width, components) as stored, as the page shows them under ``placement``."""
+    turned, rows_reversed, columns_reversed = placement
+    if turned:
+        rows = rows.transpose(1, 0, 2)
+    return rows[:: -1 if rows_reversed else 1, :: -1 if columns_reversed else 1]
+
+
 def read_pdf(
     path: Path | str,
     *,
@@ -701,7 +713,7 @@ def _samples(reader: _pdf.Reader, under: list, bbox: BBox, dpi: float) -> np.nda
     box, width, height, number, _, placement, *_ = under[0]
     if number is None or placement is None:  # inline, or skewed
         return None
-    turned, rows_reversed, columns_reversed = placement  # as the reader places its samples
+    turned = placement[0]  # as the reader places its samples
     across, down = (height, width) if turned else (width, height)
     slack = WHOLE_IMAGE_SLACK * 72 / dpi
     sides = (across * 72 / dpi - (bbox.x1 - bbox.x0), down * 72 / dpi - (bbox.y1 - bbox.y0))
@@ -711,7 +723,4 @@ def _samples(reader: _pdf.Reader, under: list, bbox: BBox, dpi: float) -> np.nda
     srgb = reader.rgb(number)
     if srgb is None:
         return None
-    rows = np.frombuffer(srgb, dtype=np.uint8).reshape(height, width, 3)
-    if turned:
-        rows = rows.transpose(1, 0, 2)
-    return np.array(rows[:: -1 if rows_reversed else 1, :: -1 if columns_reversed else 1])
+    return np.array(_upright(np.frombuffer(srgb, dtype=np.uint8).reshape(height, width, 3), placement))

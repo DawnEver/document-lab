@@ -13,11 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_the_repo_runs_the_family_pr_lifecycle() -> None:
     # dev-lab #92: a GitHub repo renders its forge's whole base set.
     # review-prepare.yml left 2026-11-21 (D77: the judge fetches each head and prepares its bundle itself);
+    # relock.yml joined 2026-12-07 with the dev-lab relock role (D129/D131: every forge's CI relocks its repos).
     # review-again.yml left 2026-11-11 with dev-lab #443 (the judge is advisory; Actions alone gate).
     assert set(workflows(ROOT)) == {
         'ci.yml',
         'continue.yml',
         'merge-tick.yml',
+        'relock.yml',
     }
 
 

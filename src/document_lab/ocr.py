@@ -47,7 +47,7 @@ from lab_commons.temp import TEMP_PREFIX
 
 from document_lab import _pdf, ink
 from document_lab.ir import BBox
-from document_lab.pdf import read_raster
+from document_lab.pdf import Placement, _upright, read_raster
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -93,7 +93,6 @@ _T4_2D: Final = 1  # T4Options: rows coded two-dimensionally too
 _T4_FILL: Final = 4  # T4Options: fill bits end each end-of-line code on a byte boundary
 
 type Box = tuple[float, float, float, float]
-type Placement = tuple[bool, bool, bool]
 type Words = list[tuple[str, Box]]
 
 
@@ -174,14 +173,6 @@ def _tiff_orientation(placement: Placement) -> int:
     turned, rows_reversed, columns_reversed = placement
     flips = {(False, False): 1, (False, True): 2, (True, True): 3, (True, False): 4}
     return flips[rows_reversed, columns_reversed] + (4 if turned else 0)
-
-
-def _upright(rows: np.ndarray, placement: Placement) -> np.ndarray:
-    """``rows`` (height, width, components) as stored, as the page shows them under ``placement``."""
-    turned, rows_reversed, columns_reversed = placement
-    if turned:
-        rows = rows.transpose(1, 0, 2)
-    return rows[:: -1 if rows_reversed else 1, :: -1 if columns_reversed else 1]
 
 
 def _inverted(decode: list[float] | None, components: int, name: str) -> bool:

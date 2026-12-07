@@ -55,7 +55,7 @@ impl Decryptor {
             .unwrap_or(b"");
         if filter != b"Standard" {
             return Err(Error::unsupported(format!(
-                "the file is encrypted by the /{} security handler; only /Standard (password) is read",
+                "the file is encrypted by the /{} security handler; only /Standard (password) is read: decrypt it with                  that handler's own software first, then pass the decrypted file",
                 String::from_utf8_lossy(filter)
             )));
         }
@@ -460,6 +460,21 @@ fn aes_cbc(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_security_handler_is_refused_with_its_remedy() {
+        let text = b"<< /Filter /Adobe.PubSec >>";
+        let Ok(Object::Dict(encrypt)) = crate::parser::Parser::new(text, 0).object() else {
+            panic!("a dictionary");
+        };
+        let Err(refused) = Decryptor::new(&encrypt, b"", b"") else {
+            panic!("refused");
+        };
+        assert_eq!(refused.kind, Kind::Unsupported);
+        let message = refused.to_string();
+        assert!(message.contains("/Adobe.PubSec"), "{message}");
+        assert!(message.contains("pass the decrypted file"), "{message}");
+    }
 
     #[test]
     fn rc4_matches_its_published_vectors() {

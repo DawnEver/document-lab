@@ -404,25 +404,62 @@ fn predict(data: Vec<u8>, param: Option<&Dict>) -> Result<Vec<u8>> {
     let bpp = (colors * bpc).div_ceil(8);
     let row = (colors * bpc * columns).div_ceil(8);
     match predictor {
-        2 => tiff(data, row, colors, bpc),
+        2 => tiff(data, row, colors * columns, colors, bpc),
         10..=15 => png(&data, row, bpp),
         other => Err(Error::malformed(format!("unknown predictor {other}"))),
     }
 }
 
-fn tiff(data: Vec<u8>, row: usize, colors: usize, bpc: usize) -> Result<Vec<u8>> {
-    if bpc != 8 {
-        return Err(Error::unsupported(format!(
-            "TIFF predictor with {bpc} bits per component is not read"
+/// TIFF predictor 2: each sample is stored as its difference from the same component one pixel left, modulo
+/// `2^bpc`; a row's `samples` stop before its padding bits. Samples of 1, 2, 4 and 8 bits are packed high bit first; 16-bit samples are big-endian.
+fn tiff(data: Vec<u8>, row: usize, samples: usize, colors: usize, bpc: usize) -> Result<Vec<u8>> {
+    if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
+        return Err(Error::malformed(format!(
+            "TIFF predictor with {bpc} bits per component (a PDF component is 1, 2, 4, 8 or 16 bits)"
         )));
     }
     let mut out = data;
+    if bpc == 8 {
+        for line in out.chunks_mut(row) {
+            for i in colors..line.len() {
+                line[i] = line[i].wrapping_add(line[i - colors]);
+            }
+        }
+        return Ok(out);
+    }
+    let mask = (1u32 << bpc) - 1;
     for line in out.chunks_mut(row) {
-        for i in colors..line.len() {
-            line[i] = line[i].wrapping_add(line[i - colors]);
+        for i in colors..samples.min(line.len() * 8 / bpc) {
+            let value = (sample(line, i, bpc) + sample(line, i - colors, bpc)) & mask;
+            set_sample(line, i, bpc, value);
         }
     }
     Ok(out)
+}
+
+/// Sample `i` of `line`, `bpc` bits wide (1, 2, 4 or 16).
+fn sample(line: &[u8], i: usize, bpc: usize) -> u32 {
+    if bpc == 16 {
+        return u32::from(u16::from_be_bytes([line[2 * i], line[2 * i + 1]]));
+    }
+    let bit = i * bpc;
+    let shift = 8 - bpc - bit % 8;
+    (u32::from(line[bit / 8]) >> shift) & ((1 << bpc) - 1)
+}
+
+/// Overwrite sample `i` of `line` (`bpc` bits wide, 1, 2, 4 or 16) with `value`.
+fn set_sample(line: &mut [u8], i: usize, bpc: usize, value: u32) {
+    if bpc == 16 {
+        let [high, low] = u16::try_from(value).unwrap_or(u16::MAX).to_be_bytes();
+        line[2 * i] = high;
+        line[2 * i + 1] = low;
+        return;
+    }
+    let bit = i * bpc;
+    let shift = 8 - bpc - bit % 8;
+    let mask = u8::try_from(((1u32 << bpc) - 1) << shift).unwrap_or(u8::MAX);
+    let bits = u8::try_from(value << shift).unwrap_or(u8::MAX);
+    line[bit / 8] = (line[bit / 8] & !mask) | (bits & mask);
 }
 
 fn png(data: &[u8], row: usize, bpp: usize) -> Result<Vec<u8>> {
@@ -561,6 +598,45 @@ mod tests {
             Some(&b"DCTDecode"[..])
         );
         assert!(got.into_bytes().is_err());
+    }
+
+    fn tiff_run(bpc: u8, colors: u8, columns: u8, raw: &[u8]) -> Result<Vec<u8>> {
+        let param = format!(
+            "<< /Predictor 2 /BitsPerComponent {bpc} /Colors {colors} /Columns {columns} >>"
+        );
+        predict(raw.to_vec(), Some(&dict(param.as_bytes())))
+    }
+
+    #[test]
+    fn the_tiff_predictor_reads_every_pdf_component_width() {
+        // 8 bits, two colours: each component adds the one a pixel left.
+        assert_eq!(
+            tiff_run(8, 2, 3, &[1, 2, 1, 1, 1, 1]).unwrap(),
+            [1, 2, 2, 3, 3, 4]
+        );
+        // 16 bits, one colour, big-endian, wrapping modulo 2^16.
+        assert_eq!(
+            tiff_run(16, 1, 2, &[0xFF, 0xFF, 0x00, 0x02]).unwrap(),
+            [0xFF, 0xFF, 0x00, 0x01]
+        );
+        // 4 bits, one colour: 3, +2, +15 (mod 16) -> 3, 5, 4; the pad nibble stays.
+        assert_eq!(tiff_run(4, 1, 3, &[0x32, 0xF7]).unwrap(), [0x35, 0x47]);
+        // 2 bits: 1, +1, +1, +2 -> 1, 2, 3, 1.
+        assert_eq!(
+            tiff_run(2, 1, 4, &[0b01_01_01_10]).unwrap(),
+            [0b01_10_11_01]
+        );
+        // 1 bit, one row of 8: a running parity.
+        assert_eq!(tiff_run(1, 1, 8, &[0b1100_0000]).unwrap(), [0b1000_0000]);
+        // Each row restarts.
+        assert_eq!(
+            tiff_run(1, 1, 2, &[0b1000_0000, 0b1000_0000]).unwrap(),
+            [0b1100_0000, 0b1100_0000]
+        );
+        assert_eq!(
+            tiff_run(3, 1, 2, &[0]).unwrap_err().kind,
+            crate::error::Kind::Malformed
+        );
     }
 
     #[test]

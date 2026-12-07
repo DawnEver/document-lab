@@ -41,6 +41,7 @@ one file to keep, send or index.
 from __future__ import annotations
 
 import json
+import math
 import re
 import zipfile
 from contextlib import contextmanager
@@ -150,14 +151,35 @@ def _without_furniture(drawn: list[list[Drawing]], body: float) -> list[list[Dra
 
     Furniture is a drawing at the same place on :data:`FURNITURE_SHARE` of the pages or more (two at least). The same
     place is every edge within one ``body`` size; only the whole document can tell, so it is judged here.
+
+    The drawings are indexed by the grid cell (side ``body``) their top left corner lies in: a drawing at the same
+    place has its corner in one of the nine cells round its own, so each is compared with those cells' drawings, not
+    with every drawing of every page.
     """
+    cell = body if body > 0 else 1.0
+
+    def at(box: BBox) -> tuple[int, int]:
+        return math.floor(box.x0 / cell), math.floor(box.y0 / cell)
 
     def same(a: BBox, b: BBox) -> bool:
         return all(abs(u - v) <= body for u, v in zip(a, b, strict=True))
 
+    grid: dict[tuple[int, int], list[tuple[int, BBox]]] = {}
+    for number, page in enumerate(drawn):
+        for d in page:
+            grid.setdefault(at(d.box), []).append((number, d.box))
+    need = max(2, FURNITURE_SHARE * len(drawn))
+
     def recurs(d: Drawing) -> bool:
-        pages = sum(any(same(d.box, o.box) for o in page) for page in drawn)
-        return pages >= max(2, FURNITURE_SHARE * len(drawn))
+        column, row = at(d.box)
+        pages = {
+            number
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for number, box in grid.get((column + dx, row + dy), ())
+            if same(d.box, box)
+        }
+        return len(pages) >= need
 
     return [[d for d in page if not recurs(d)] for page in drawn]
 

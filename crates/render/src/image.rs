@@ -35,8 +35,11 @@ use crate::codec;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Jpx {
     /// `/Decode` applied to an image that is no stencil mask, as `MuPDF` applies it (but to one in an `Indexed` space,
-    /// whose `/Decode` it ignores at every depth); by default ignored -- "If the image uses the `JPXDecode` filter and
-    /// `ImageMask` is false, `Decode` shall be ignored" (Table 87; 7.4.9).
+    /// whose `/Decode` it ignores at every depth); by default ignored only where the dictionary states no
+    /// `/ColorSpace` either -- the PDF Association's Arlington model of ISO 32000-2 (`XObjectImage.tsv`, `Decode`):
+    /// `fn:Ignore(fn:Contains(@Filter,JPXDecode) && fn:Not(fn:IsPresent(ColorSpace)) && (@ImageMask==false))`
+    /// (D159). An `Indexed` image's `/Decode` stays ignored under either reading: its indices are decoded to 8 bits
+    /// whatever their coded depth, so no mapping over the coded range is known here.
     pub decode: bool,
     /// The data's opacity channel taken as the image's soft mask under `/SMaskInData 0` too, as `MuPDF` takes it; by
     /// default ignored -- 0: "If present, encoded soft-mask image information shall be ignored" (Table 87).
@@ -439,7 +442,8 @@ impl Image {
                     opacity = Some((alpha, samples.in_data == 2));
                 }
                 let indexed = matches!(space, Some(Space::Indexed(..)));
-                if stated.name == b"JPXDecode" && !stencil && (!jpx.decode || indexed) {
+                let ignored = !jpx.decode && !samples.space_stated;
+                if stated.name == b"JPXDecode" && !stencil && (ignored || indexed) {
                     decode = None;
                 }
                 bits = found.bits;

@@ -24,6 +24,8 @@ pub struct Samples {
     pub height: i64,
     /// Its color space; None for a stencil mask (`/ImageMask true`), one bit a sample.
     pub space: Option<Space>,
+    /// Whether its dictionary states `/ColorSpace` (a `JPXDecode` image's `space` may be its data's instead).
+    pub space_stated: bool,
     /// Bits per component as its dictionary states them: 1 for a stencil mask; 0 when it states none, as a
     /// `JPXDecode` image may (its codec's data then says).
     pub bits: i64,
@@ -247,7 +249,9 @@ impl File {
         };
         let stencil = role == Role::Stencil
             || role == Role::Image && matches!(get(b"ImageMask", b"IM")?, Some(Object::Bool(true)));
-        let space = match get(b"ColorSpace", b"CS")? {
+        let stated_space = get(b"ColorSpace", b"CS")?;
+        let space_stated = stated_space.is_some();
+        let space = match stated_space {
             _ if stencil => None,
             _ if role == Role::SoftMask => Some(Space::Gray),
             Some(value) => Some(self.color_space(&value, resources)?),
@@ -275,6 +279,7 @@ impl File {
             width: int(b"Width", b"W")?.unwrap_or(0),
             height: int(b"Height", b"H")?.unwrap_or(0),
             space,
+            space_stated,
             bits: if stencil {
                 1
             } else {

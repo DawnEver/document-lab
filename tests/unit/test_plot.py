@@ -13,13 +13,16 @@ from document_lab.plot import (
     OUTLINE_LENGTH,
     JoinedMarkers,
     RasterPlot,
+    UnmatchedBarFill,
     UnreadFrame,
     UnrecognizedFrame,
+    bars,
     outline_text,
     plots,
 )
 from tests.synthetic import (
     BLUE,
+    FONT_SIZE,
     FRAME,
     MARK_SIZE,
     RED,
@@ -1186,3 +1189,101 @@ def test_a_filled_shape_that_outlines_no_stroke_is_no_curve(tmp_path):
         assert perimeter / 2 >= OUTLINE_LENGTH * (2 * area / perimeter)
     (curve,) = _one_plot(tmp_path, spec).curves
     assert curve.stroke == RED
+
+
+# Bar charts ---------------------------------------------------------------------------------------------------------
+
+GREEN = (0.0, 0.6, 0.0)
+CATS = Axis([1, 2, 3], labels=['A', 'B', 'C'], at=[0.2, 0.5, 0.8])
+
+
+def _bar_page(tmp_path, spec, bars, legend=()):
+    """``spec``'s frame and labels, filled unstroked rectangles ``bars`` and a legend of swatches.
+
+    ``bars``: (category, half width (points), value from, value to, fill, offset (points)) each, drawn along the value
+    axis -- y unless the spec's y axis is the categorical one. ``legend``: (label, fill) each, a 6 pt swatch.
+    """
+    horizontal = spec.y.labels is not None
+
+    def draw(page):
+        for cat, half, v0, v1, fill, offset in bars:
+            if horizontal:
+                (xa, yc), (xb, _) = to_page(spec, v0, cat), to_page(spec, v1, cat)
+                rect = pymupdf.Rect(min(xa, xb), yc + offset - half, max(xa, xb), yc + offset + half)
+            else:
+                (xc, ya), (_, yb) = to_page(spec, cat, v0), to_page(spec, cat, v1)
+                rect = pymupdf.Rect(xc + offset - half, min(ya, yb), xc + offset + half, max(ya, yb))
+            page.draw_rect(rect, color=None, fill=fill, width=0)
+        for k, (text, fill) in enumerate(legend):
+            x, y = spec.frame.x1 + 20, spec.frame.y0 + 12 * k
+            page.draw_rect(pymupdf.Rect(x, y, x + 6, y + 6), color=None, fill=fill, width=0)
+            page.insert_text((x + 8, y + 5.5), text, fontname='helv', fontsize=FONT_SIZE)
+
+    return _page_with(tmp_path, spec, draw)
+
+
+def test_a_vertical_bar_chart_reads_back_its_values(tmp_path):
+    spec = PlotSpec(CATS, PERCENT)
+    page = _bar_page(tmp_path, spec, [(1, 8, 0, 30, RED, 0), (2, 8, 0, 70, RED, 0), (3, 8, 0, 55, RED, 0)])
+    (chart,) = bars(page)
+    assert chart.orientation == 'vertical'
+    assert chart.x_axis is None
+    assert chart.legend == ()
+    assert [b.category for b in chart.bars] == ['A', 'B', 'C']
+    assert [len(b.segments) for b in chart.bars] == [1, 1, 1]
+    assert [b.segments[0].top for b in chart.bars] == pytest.approx([30, 70, 55], abs=0.05)  # data units of y
+    assert [b.segments[0].base for b in chart.bars] == pytest.approx([0, 0, 0], abs=0.05)
+    assert all(b.segments[0].label is None and b.segments[0].fill == RED for b in chart.bars)
+
+
+def test_stacked_bars_match_their_segments_to_the_legend(tmp_path):
+    spec = PlotSpec(CATS, PERCENT)
+    drawn = [(1, 8, 0, 20, RED, 0), (1, 8, 20, 50, BLUE, 0), (2, 8, 0, 40, RED, 0), (2, 8, 40, 90, BLUE, 0)]
+    page = _bar_page(tmp_path, spec, drawn, legend=[('Copper', RED), ('Iron', BLUE)])
+    (chart,) = bars(page)
+    assert chart.legend == (('Copper', RED), ('Iron', BLUE))
+    a, b = chart.bars
+    assert (a.category, b.category) == ('A', 'B')
+    assert [s.label for s in a.segments] == ['Copper', 'Iron']
+    assert [(s.base, s.top) for s in b.segments] == [
+        (pytest.approx(0, abs=0.05), pytest.approx(40, abs=0.05)),
+        (pytest.approx(40, abs=0.05), pytest.approx(90, abs=0.05)),
+    ]
+
+
+def test_grouped_bars_are_separate_bars_of_one_category(tmp_path):
+    spec = PlotSpec(CATS, PERCENT)
+    drawn = [(1, 5, 0, 30, RED, -6), (1, 5, 0, 60, BLUE, 6), (2, 5, 0, 45, RED, -6), (2, 5, 0, 15, BLUE, 6)]
+    page = _bar_page(tmp_path, spec, drawn, legend=[('2025', RED), ('2026', BLUE)])
+    (chart,) = bars(page)
+    assert [(b.category, b.segments[0].label) for b in chart.bars] == [
+        ('A', '2025'),
+        ('A', '2026'),
+        ('B', '2025'),
+        ('B', '2026'),
+    ]
+    assert [b.segments[0].top for b in chart.bars] == pytest.approx([30, 60, 45, 15], abs=0.05)
+
+
+def test_horizontal_bars_read_their_values_off_x(tmp_path):
+    spec = PlotSpec(PERCENT, CATS)
+    page = _bar_page(tmp_path, spec, [(1, 8, 0, 25, GREEN, 0), (2, 8, 0, 80, GREEN, 0)])
+    (chart,) = bars(page)
+    assert chart.orientation == 'horizontal'
+    assert chart.y_axis is None
+    assert sorted((b.category, b.segments[0].top) for b in chart.bars) == [
+        ('A', pytest.approx(25, abs=0.05)),
+        ('B', pytest.approx(80, abs=0.05)),
+    ]
+
+
+def test_a_bar_fill_no_legend_entry_names_is_refused(tmp_path):
+    spec = PlotSpec(CATS, PERCENT)
+    page = _bar_page(tmp_path, spec, [(1, 8, 0, 30, RED, 0), (2, 8, 0, 50, GREEN, 0)], legend=[('Copper', RED)])
+    with pytest.raises(UnmatchedBarFill, match=r'page 1.*fill \(0\.0, 0\.6'):
+        bars(page)
+
+
+def test_a_page_with_no_bars_has_no_bar_chart(tmp_path):
+    spec = PlotSpec(PERCENT, PERCENT, [(lambda x: x / 2, XS, BLUE)])
+    assert bars(_page_with(tmp_path, spec, lambda page: None)) == []

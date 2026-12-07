@@ -16,8 +16,8 @@ overrides = [
 
 [[package]]
 name = "ai-lab"
-version = "0.0.1.dev464+g732194db9"
-source = { git = "https://github.com/DawnEver/ai-lab.git#732194db9cfeda2234c978576d9c2cd7abd0b7d5" }
+version = "0.0.1.dev475+ga01ddf964"
+source = { git = "https://github.com/DawnEver/ai-lab.git#a01ddf964973a72b915efc67ee9650080e666a10" }
 dependencies = [
     { name = "lab-commons", extra = ["paths"] },
 ]
@@ -394,8 +394,8 @@ nvtx = [
 
 [[package]]
 name = "dev-lab"
-version = "0.0.1.dev6157+g865e22da1"
-source = { git = "https://github.com/DawnEver/dev-lab.git#865e22da1235e482131f3fb471b7b2e35a0bc7af" }
+version = "0.0.1.dev6863+g95301cd61"
+source = { git = "https://github.com/DawnEver/dev-lab.git#95301cd61c91d156ff6b8d1ed2faaec0bd6a4c55" }
 dependencies = [
     { name = "cryptography" },
     { name = "lab-commons", extra = ["io", "paths", "structured", "units"] },
@@ -853,8 +853,8 @@ wheels = [
 
 [[package]]
 name = "lab-commons"
-version = "0.3.1.dev1933+g25608c2d5"
-source = { git = "https://github.com/DawnEver/lab-commons.git#25608c2d50fdf39deab606fb57125f9daf4172f7" }
+version = "0.3.1.dev1961+g10b3d504f"
+source = { git = "https://github.com/DawnEver/lab-commons.git#10b3d504f8f2a8ba2a404f5f694f6427e87de09e" }
 
 [package.optional-dependencies]
 io = [

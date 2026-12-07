@@ -183,8 +183,9 @@ enum AttributeValue {
 /// What a page draws: spans, paths (as columns), images, warnings.
 type PageRows<'py> = (Vec<SpanRow>, PathColumns<'py>, Vec<ImageRow>, Vec<String>);
 /// An image's samples: width, height, color space family (None: a stencil mask), components, bits per component,
-/// the data after every lossless filter, the image codec it is still in (None: raw samples), its `/Decode` array
-/// (None: not stated), whether it states a mask, and its fax coding when its codec is `CCITTFaxDecode`.
+/// the data after every lossless filter, the image codec it is still in (None: raw samples), whether its `/Decode`
+/// inverts its samples (`pdf::image::Samples::inverted`; None: it maps them otherwise), whether it states a mask,
+/// and its fax coding when its codec is `CCITTFaxDecode`.
 type SamplesRow = (
     i64,
     i64,
@@ -193,7 +194,7 @@ type SamplesRow = (
     i64,
     Vec<u8>,
     Option<String>,
-    Option<Vec<f64>>,
+    Option<bool>,
     bool,
     Option<FaxRow>,
 );
@@ -608,6 +609,18 @@ impl Reader {
         Ok(self.file.image(object).map_err(|e| refused(&e))?.rgb())
     }
 
+    /// The image `XObject` `object`'s raw samples as 8-bit gray or RGB -- width, height, components (1 or 3), the
+    /// bytes, rows top-down -- each mapped through its `/Decode` (`pdf::image::Samples::eight_bit`).
+    fn eight_bit(&self, object: u32) -> PyResult<(i64, i64, usize, Vec<u8>)> {
+        let samples = self.file.image(object).map_err(|e| refused(&e))?;
+        let bytes = samples.eight_bit().map_err(|e| refused(&e))?;
+        let components = samples
+            .space
+            .as_ref()
+            .map_or(1, pdf::color::Space::components);
+        Ok((samples.width, samples.height, components, bytes))
+    }
+
     /// The samples of the image `XObject` `object`.
     fn image(&self, object: u32) -> PyResult<SamplesRow> {
         let samples = self.file.image(object).map_err(|e| refused(&e))?;
@@ -616,6 +629,7 @@ impl Reader {
             None => None,
         };
         let masked = samples.masked();
+        let inverted = samples.inverted();
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         Ok((
             samples.width,
@@ -628,7 +642,7 @@ impl Reader {
             samples.bits,
             samples.data,
             samples.codec.map(|c| text(&c.name)),
-            samples.decode,
+            inverted,
             masked,
             fax.map(|f| (f.k, f.columns, f.end_of_line, f.byte_align, f.black_is_1)),
         ))

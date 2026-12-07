@@ -114,6 +114,112 @@ impl Samples {
             _ => None,
         }
     }
+
+    /// Whether its `/Decode` inverts every component (`[1 0]` each): `Some(false)` when it maps them as stored (no
+    /// `/Decode`, or `[0 1]` each), `Some(true)` when inverted, None for any other mapping.
+    #[must_use]
+    pub fn inverted(&self) -> Option<bool> {
+        let n = self.space.as_ref().map_or(1, Space::components);
+        let each = |pair: [f64; 2]| (0..n).flat_map(|_| pair).collect::<Vec<_>>();
+        match &self.decode {
+            None => Some(false),
+            Some(d) if *d == each([0.0, 1.0]) => Some(false),
+            Some(d) if *d == each([1.0, 0.0]) => Some(true),
+            Some(_) => None,
+        }
+    }
+
+    /// Its samples as 8-bit components, gray (one a sample) or RGB (three), rows top-down: raw samples of 1, 2, 4,
+    /// 8 or 16 bits, each level mapped through its `/Decode` (8.9.5.2; `[0 1]` each when it states none), clamped
+    /// to 0..=1 and spread over 0..=255, rounded. Masks are not applied.
+    ///
+    /// # Errors
+    ///
+    /// Refuses (invalid), by name, samples still in a codec and a space other than one or three components of
+    /// levels (`Indexed`, `Lab` and a stencil mask are not); data short of its rows is malformed.
+    pub fn eight_bit(&self) -> Result<Vec<u8>> {
+        if let Some(codec) = &self.codec {
+            return Err(Error::invalid(format!(
+                "an image in {} has no raw samples to read as 8-bit gray or RGB",
+                String::from_utf8_lossy(&codec.name)
+            )));
+        }
+        let space = self.space.as_ref();
+        let n = space.map_or(0, Space::components);
+        if !matches!(n, 1 | 3) || matches!(space, None | Some(Space::Indexed(..) | Space::Lab(_))) {
+            let named = space.map_or_else(
+                || "a stencil mask".to_owned(),
+                |s| String::from_utf8_lossy(&s.family()).into_owned(),
+            );
+            return Err(Error::invalid(format!(
+                "an image of {named} ({n} components) has no 8-bit gray or RGB samples"
+            )));
+        }
+        let bits: usize = match self.bits {
+            1 => 1,
+            2 => 2,
+            4 => 4,
+            8 => 8,
+            16 => 16,
+            other => {
+                return Err(Error::invalid(format!(
+                    "an image has 1, 2, 4, 8 or 16 bits a component, not {other}"
+                )));
+            }
+        };
+        let (width, height) = (
+            usize::try_from(self.width).unwrap_or(0),
+            usize::try_from(self.height).unwrap_or(0),
+        );
+        let stride = (width * n * bits).div_ceil(8); // each row ends on a whole byte
+        let rows = stride
+            .checked_mul(height)
+            .and_then(|len| self.data.get(..len))
+            .ok_or_else(|| {
+                Error::malformed(format!(
+                    "an image of {width} x {height} samples holds {} bytes, short of its rows",
+                    self.data.len()
+                ))
+            })?;
+        let top = (1u32 << bits) - 1;
+        let decode = self.decode.as_deref();
+        // each component's levels mapped through its /Decode pair, over 0..=255
+        let tables: Vec<Vec<u8>> = (0..n)
+            .map(|c| {
+                let (low, high) = decode
+                    .and_then(|d| Some((*d.get(2 * c)?, *d.get(2 * c + 1)?)))
+                    .unwrap_or((0.0, 1.0));
+                (0..=top)
+                    .map(|level| {
+                        let value = (low + f64::from(level) * (high - low) / f64::from(top))
+                            .clamp(0.0, 1.0);
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a value in 0..=1 times 255 rounds into a byte"
+                        )]
+                        let byte = (value * 255.0).round() as u8;
+                        byte
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut out = Vec::with_capacity(width * height * n);
+        for row in rows.chunks(stride.max(1)).take(height) {
+            for i in 0..width * n {
+                let level = match bits {
+                    16 => usize::from(u16::from_be_bytes([row[2 * i], row[2 * i + 1]])),
+                    8 => usize::from(row[i]),
+                    _ => {
+                        let (byte, shift) = (i * bits / 8, 8 - bits - i * bits % 8);
+                        usize::from(row[byte] >> shift) & ((1 << bits) - 1)
+                    }
+                };
+                out.push(tables[i % n][level]);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The color space a JPEG 2000's own data states, for an image whose dictionary states none (7.4.9, Table 87): its

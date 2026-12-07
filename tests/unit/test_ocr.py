@@ -480,12 +480,19 @@ def test_lossless_samples_a_decode_inverts_are_handed_inverted_exactly(tmp_path,
     assert fake.images[0][1] == f'{kind}\n2 2\n255\n'.encode() + bytes(samples)
 
 
-def test_a_decode_that_neither_keeps_nor_inverts_the_samples_is_refused_by_name(tmp_path, tesseract):
+def test_lossless_samples_are_handed_mapped_by_any_decode(tmp_path, tesseract):
     image = '/Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [0 0.5]'
     pdf = image_pdf(tmp_path / 'halved.pdf', bytes([0, 255]), image, size=(2, 1))
+    fake = tesseract(page())
+    text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES)
+    assert fake.images[0][1] == b'P5\n2 1\n255\n' + bytes([0, 128])  # 255 * (0 + 255/255 * 0.5) = 127.5, rounded up
+
+
+def test_fax_samples_a_decode_neither_keeps_nor_inverts_are_refused_by_name(tmp_path, tesseract):
+    pdf = fax_pdf(tmp_path / 'fax.pdf', b'coded rows', '/K -1 /Columns 64', extra='/Decode [0.2 0.8]')
     tesseract()
-    with pytest.raises(ValueError, match=r'/Decode \[0\.0, 0\.5\]'):
-        text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES)
+    with pytest.raises(ValueError, match='neither keeps nor inverts'):
+        text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES, deskew_above=None)
 
 
 @pytest.mark.parametrize(('decode', 'rotate'), [(' /Decode [1 0 1 0 1 0]', 0), ('', 90)])

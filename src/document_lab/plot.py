@@ -45,6 +45,18 @@ read as "this plot has no curves"): read it with :func:`raster_plot` over ``pdf.
 frames carry tick labels but none reads as a plot raises :class:`UnreadFrame` naming each. A drawn minus is a path
 that is wholly one short flat stroke: a flat stretch of a curve beside a label is not one. Secondary (right/top)
 axes are not read.
+
+:func:`bars` reads the VECTOR bar charts of a page from the same frames and axis calibration. A bar segment is an
+unstroked, filled axis-aligned rectangle inside a frame (not the frame, no tick or rule); segments of one category
+column (one extent across, to ``EDGE_TOL``) meeting edge to edge stack into one :class:`Bar`, from the end nearer value
+zero outward, and side-by-side (grouped) bars are separate bars of one category. The value axis is the one carrying
+numeric tick labels (``vertical`` bars read y, ``horizontal`` ones x); when both do, it is the one along which the
+stacks share a base, and neither or both raise :class:`AmbiguousBars`. A category is the non-numeric span nearest the
+bar below the frame (vertical) or left of it (horizontal), else None; a bar's ``position`` is its center across, in
+points. A legend entry is a glyph-sized filled rectangle (a swatch, anywhere on the page) with text just right of it;
+each segment takes the label of the swatch whose fill equals its own (to ``FILL_TOL``), a fill no swatch carries raises
+:class:`UnmatchedBarFill`, and a page without swatches labels none. A pattern-filled bar raises :class:`HatchedBars`; a
+frame holding no bar but a raster image raises :class:`RasterPlot`.
 """
 
 from __future__ import annotations
@@ -79,20 +91,28 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
 __all__ = [
+    'AmbiguousBars',
     'Axis',
+    'Bar',
+    'BarChart',
+    'BarSegment',
     'Basis',
     'Curve',
+    'HatchedBars',
     'JoinedMarkers',
     'LegendSample',
     'Markers',
     'NoCurveOfColor',
     'NoPlotFrame',
+    'Orientation',
     'Plot',
     'RasterPlot',
     'Scale',
+    'UnmatchedBarFill',
     'UnreadFrame',
     'UnreadableTickLabels',
     'UnrecognizedFrame',
+    'bars',
     'outline_text',
     'plots',
     'raster_plot',
@@ -101,6 +121,8 @@ __all__ = [
 Scale = Literal['linear', 'log10']
 #: How a curve was read: off drawn paths, or traced through pixels.
 Basis = Literal['vector', 'raster']
+#: Which way a bar chart's bars run: along y (``vertical``) or along x.
+Orientation = Literal['vertical', 'horizontal']
 
 #: The smallest frame side (points) that can hold a plot.
 MIN_FRAME: Final = 40.0
@@ -196,6 +218,10 @@ OUTLINE_LENGTH: Final = 10.0
 PARALLEL: Final = 0.2
 
 
+#: How far apart (sRGB 0..1, per component) a bar's fill and a legend swatch's may be and still match.
+FILL_TOL: Final = 1e-3
+
+
 class RasterPlot(ValueError):
     """The plot is a raster image: :func:`plots` reads vector plots; read its pixels with :func:`raster_plot`."""
 
@@ -233,6 +259,18 @@ class NoCurveOfColor(ValueError):
 
 class UnreadableTickLabels(ValueError):
     """A raster axis' tick labels cannot be read deterministically, and the caller stated no values for them."""
+
+
+class UnmatchedBarFill(ValueError):
+    """A bar segment's fill is no legend swatch's: labelling it by the nearest color would guess its series."""
+
+
+class HatchedBars(ValueError):
+    """A bar is filled with a pattern: the reader does not say which series a hatch stands for."""
+
+
+class AmbiguousBars(ValueError):
+    """A frame's bars run along neither or both axes: which axis states their values is not known."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,6 +357,42 @@ class Plot:
 
 
 @dataclass(frozen=True, slots=True)
+class BarSegment:
+    """One filled rectangle of a bar, in value-axis data units: from ``base`` (its end nearer zero) to ``top``."""
+
+    base: float
+    top: float
+    fill: tuple[float, ...]
+    #: The label of the legend swatch of its fill, or ``None`` when the page has no legend.
+    label: str | None
+    provenance: Provenance
+
+
+@dataclass(frozen=True, slots=True)
+class Bar:
+    """Segments stacked edge to edge in one category column, from the one nearer value zero outward."""
+
+    category: str | None
+    #: The bar's center across the value axis (points, page coordinates).
+    position: float
+    segments: tuple[BarSegment, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BarChart:
+    """A frame's bars, ordered across the value axis; the axis without numeric tick labels is ``None``."""
+
+    frame: BBox
+    x_axis: Axis | None
+    y_axis: Axis | None
+    orientation: Orientation
+    bars: tuple[Bar, ...]
+    #: The page's legend entries: (label, swatch fill), in drawing order.
+    legend: tuple[tuple[str, tuple[float, ...]], ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True, slots=True)
 class _Label:
     value: float
     box: BBox
@@ -382,10 +456,7 @@ def plots(
     found, unread_frames, stroked = [], [], []
     for frame in frames:
         x_marks, y_marks = _marks(frame, edges, vertical=True), _marks(frame, edges, vertical=False)
-        xs = _aligned(_one_size(_x_labels(frame, labels)), vertical=False)
-        ys = _aligned(_one_size(_y_labels(frame, labels)), vertical=True)
-        xs = _decade_mantissas(_multiplied(xs, x_marks, vertical=False), vertical=False)
-        ys = _decade_mantissas(_multiplied(ys, y_marks, vertical=True), vertical=True)
+        xs, ys = _tick_labels(frame, labels, (x_marks, y_marks))
         # The stroke font holds only the characters its sheets print: a stroked word (``A/m``, a lone degree sign)
         # unread for a missing character refuses the frame only when it is the size of the frame's labels.
         sizes = {lb.size for lb in (*xs, *ys)}
@@ -398,17 +469,7 @@ def plots(
             elif xs or ys:
                 unread_frames.append((frame, len(xs), len(ys)))
             continue
-        x_ticks = _snap(
-            [((lb.box.x0 + lb.box.x1) / 2, lb.value) for lb in xs],
-            _marks(frame, edges, vertical=True),
-            max(lb.box.width for lb in xs) / 2,
-        )
-        y_ticks = _snap(
-            [(lb.at(vertical=True), lb.value) for lb in ys],
-            _marks(frame, edges, vertical=False),
-            max(lb.box.height for lb in ys) / 2,
-        )
-        x_axis, y_axis = _fit(x_ticks, x_scale), _fit(y_ticks, y_scale)
+        x_axis, y_axis = _x_axis(frame, xs, edges, x_scale), _y_axis(frame, ys, edges, y_scale)
         legend, paths = [], []
         for path in _joined(_curve_paths(frame, [p for p in page.paths if id(p) not in lettering_paths])):
             label = _sample_label(path, words)
@@ -1318,6 +1379,37 @@ def _snap(
     return tuple(sorted(out))
 
 
+def _tick_labels(
+    frame: BBox, labels: list[_Label], marks: tuple[Sequence[float], Sequence[float]]
+) -> tuple[list[_Label], list[_Label]]:
+    """The frame's x and y tick labels: one size, one row (column), a unit multiplier and decade mantissas applied."""
+    xs = _aligned(_one_size(_x_labels(frame, labels)), vertical=False)
+    ys = _aligned(_one_size(_y_labels(frame, labels)), vertical=True)
+    xs = _decade_mantissas(_multiplied(xs, marks[0], vertical=False), vertical=False)
+    ys = _decade_mantissas(_multiplied(ys, marks[1], vertical=True), vertical=True)
+    return xs, ys
+
+
+def _x_axis(frame: BBox, xs: Sequence[_Label], edges: Sequence[_Edge], forced: Scale | None) -> Axis:
+    """The x axis calibrated from its tick labels (two or more), each snapped to the tick mark it labels."""
+    ticks = _snap(
+        [((lb.box.x0 + lb.box.x1) / 2, lb.value) for lb in xs],
+        _marks(frame, edges, vertical=True),
+        max(lb.box.width for lb in xs) / 2,
+    )
+    return _fit(ticks, forced)
+
+
+def _y_axis(frame: BBox, ys: Sequence[_Label], edges: Sequence[_Edge], forced: Scale | None) -> Axis:
+    """The y axis calibrated from its tick labels (two or more), each snapped to the tick mark it labels."""
+    ticks = _snap(
+        [(lb.at(vertical=True), lb.value) for lb in ys],
+        _marks(frame, edges, vertical=False),
+        max(lb.box.height for lb in ys) / 2,
+    )
+    return _fit(ticks, forced)
+
+
 def _fit(ticks: tuple[tuple[float, float], ...], forced: Scale | None) -> Axis:
     pos = np.array([p for p, _ in ticks])
     val = np.array([v for _, v in ticks])
@@ -2174,3 +2266,270 @@ def _traced(
         np.abs(x_axis.to_data(px + sx / 2) - x_axis.to_data(px - sx / 2)),
         np.abs(y_axis.to_data(py + sy / 2) - y_axis.to_data(py - sy / 2)),
     )
+
+
+def bars(
+    page: Page,
+    *,
+    x_scale: Scale | None = None,
+    y_scale: Scale | None = None,
+    include_hidden: bool = False,
+    include_inkless: bool = False,
+    include_in_background_color: bool = False,
+) -> list[BarChart]:
+    """Every vector bar chart on ``page``; the keywords mean what they mean to :func:`plots`.
+
+    A frame with no bar inside it is no bar chart and is skipped (unless a raster image fills it: :class:`RasterPlot`).
+    """
+    page = page.shown(
+        include_hidden=include_hidden,
+        include_inkless=include_inkless,
+        include_in_background_color=include_in_background_color,
+    )
+    edges, dashes = _edges(page.paths), _dashes(page.paths)
+    frames = _frames(edges)
+    outlined = [*_outline_words(_without_ticks(page.paths, frames)), *_stroke_words(page.paths)[0]]
+    labels = _labels(page.spans, dashes) + _outline_labels(outlined, dashes)
+    words = [*page.spans, *_text_spans(page, outlined)]
+    swatches = _swatches(page.paths, words)
+    legend = tuple(dict.fromkeys((label, fill) for _, label, fill in swatches))
+    swatched = {id(path) for path, _, _ in swatches}
+    found = []
+    for frame in frames:
+        segments = _bar_segments(page, frame, [p for p in page.paths if id(p) not in swatched])
+        if not segments:
+            _refuse_raster(page, frame)
+            continue
+        x_marks, y_marks = _marks(frame, edges, vertical=True), _marks(frame, edges, vertical=False)
+        xs, ys = _tick_labels(frame, labels, (x_marks, y_marks))
+        x_axis = _x_axis(frame, xs, edges, x_scale) if len(xs) >= 2 else None  # noqa: PLR2004 -- a line, two points
+        y_axis = _y_axis(frame, ys, edges, y_scale) if len(ys) >= 2 else None  # noqa: PLR2004
+        orientation = _orientation(page, frame, segments, (x_axis, y_axis))
+        value = y_axis if orientation == 'vertical' else x_axis
+        assert value is not None  # noqa: S101 -- _orientation picks a calibrated axis
+        names = _category_names(frame, words, {label for label, _ in legend}, vertical=orientation == 'vertical')
+        chart_bars = tuple(
+            _bar(page, stack, value, names, legend, vertical=orientation == 'vertical')
+            for stack in _stacks(segments, vertical=orientation == 'vertical')
+        )
+        found.append(
+            BarChart(frame, x_axis, y_axis, orientation, chart_bars, legend, page.paths[0].provenance.at(bbox=frame))
+        )
+    return found
+
+
+def _filled_rectangle(path: VectorPath) -> BBox | None:
+    """The box of an unstroked filled (or pattern-filled) axis-aligned rectangle, else None."""
+    box = path.provenance.bbox
+    if path.stroke is not None or (path.fill is None and path.pattern is None) or box is None or not path.closed:
+        return None
+    return box if _is_rectangle(path, box) else None
+
+
+def _swatches(
+    paths: Sequence[VectorPath], words: Sequence[TextSpan]
+) -> list[tuple[VectorPath, str, tuple[float, ...]]]:
+    """Each legend swatch: a glyph-sized filled rectangle of one color with text just right of it, and that text."""
+    out = []
+    for path in paths:
+        box = _filled_rectangle(path)
+        if box is None or path.fill is None or path.pattern is not None or not _glyph_sized(box):
+            continue
+        label = _text_right_of(box, words)
+        if label is not None:
+            out.append((path, label, path.fill))
+    return out
+
+
+def _bar_segments(page: Page, frame: BBox, paths: Sequence[VectorPath]) -> list[VectorPath]:
+    """The filled rectangles inside ``frame`` (to ``EDGE_TOL``) that are bars: not the frame, no tick or rule.
+
+    A pattern-filled one raises :class:`HatchedBars`: the reader does not say which series a hatch stands for.
+    """
+    out = []
+    for path in paths:
+        box = _filled_rectangle(path)
+        if box is None:
+            continue
+        inside = (
+            box.x0 >= frame.x0 - EDGE_TOL
+            and box.x1 <= frame.x1 + EDGE_TOL
+            and box.y0 >= frame.y0 - EDGE_TOL
+            and box.y1 <= frame.y1 + EDGE_TOL
+        )
+        whole = box.width >= frame.width - 2 * EDGE_TOL and box.height >= frame.height - 2 * EDGE_TOL
+        if not inside or whole:
+            continue
+        if min(box.width, box.height) <= RULE_MAX and any(
+            _tick(frame, e) or _is_rule(e, frame) for e in _edges([path])
+        ):
+            continue
+        if path.pattern is not None:
+            msg = (
+                f'page {page.number}: the bar at {tuple(round(v, 1) for v in box)} in the frame at '
+                f'{tuple(round(v, 1) for v in frame)} is filled with a {path.pattern} pattern, which states no '
+                'series color: hatched bars are not read'
+            )
+            raise HatchedBars(msg)
+        out.append(path)
+    return out
+
+
+def _orientation(
+    page: Page, frame: BBox, segments: Sequence[VectorPath], axes: tuple[Axis | None, Axis | None]
+) -> Orientation:
+    """``vertical`` when the bars' values are read off y, ``horizontal`` off x.
+
+    The axis carrying numeric tick labels is the value axis; when both do, the bars run along the one their stacks
+    share a base on (every vertical stack starts on one y, every horizontal one on one x). Refused when neither or both.
+    """
+    x_axis, y_axis = axes
+    if x_axis is None and y_axis is None:
+        choice = None
+    elif x_axis is None or y_axis is None:
+        choice = 'vertical' if y_axis is not None else 'horizontal'
+    else:
+        based = [o for o in ('vertical', 'horizontal') if _share_a_base(segments, vertical=o == 'vertical')]
+        choice = based[0] if len(based) == 1 else None
+    if choice is None:
+        msg = (
+            f'page {page.number}: the bars in the frame at {tuple(round(v, 1) for v in frame)} run along neither '
+            'or both axes (the value axis carries numeric tick labels and the bars stand on a common base along it): '
+            'ambiguous bars'
+        )
+        raise AmbiguousBars(msg)
+    return choice
+
+
+def _share_a_base(segments: Sequence[VectorPath], *, vertical: bool) -> bool:
+    """Whether every stack (bars along y when ``vertical``) starts or ends on one common value-axis coordinate."""
+    stacks = _stacks(segments, vertical=vertical)
+    if len(stacks) < 2:  # noqa: PLR2004 -- one stack shares a base with itself either way
+        return False
+    lo, hi = ('y0', 'y1') if vertical else ('x0', 'x1')
+    ends = [(min(getattr(_box(p), lo) for p in s), max(getattr(_box(p), hi) for p in s)) for s in stacks]
+    return any(all(abs(e[k] - ends[0][k]) <= EDGE_TOL for e in ends) for k in (0, 1))
+
+
+def _box(path: VectorPath) -> BBox:
+    box = path.provenance.bbox
+    assert box is not None  # noqa: S101 -- a bar segment has a box (_filled_rectangle)
+    return box
+
+
+def _stacks(segments: Sequence[VectorPath], *, vertical: bool) -> list[list[VectorPath]]:
+    """Segments in one category column (same extent across, to ``EDGE_TOL``) meeting edge to edge: one bar each.
+
+    Ordered by position across the value axis, then along it.
+    """
+    lo, hi = ('x0', 'x1') if vertical else ('y0', 'y1')
+    a0, a1 = ('y0', 'y1') if vertical else ('x0', 'x1')
+    columns: list[list[VectorPath]] = []
+    for path in sorted(segments, key=lambda p: (getattr(_box(p), lo), getattr(_box(p), a0))):
+        b = _box(path)
+        column = next(
+            (
+                c
+                for c in columns
+                if abs(getattr(_box(c[0]), lo) - getattr(b, lo)) <= EDGE_TOL
+                and abs(getattr(_box(c[0]), hi) - getattr(b, hi)) <= EDGE_TOL
+            ),
+            None,
+        )
+        if column is None:
+            columns.append([path])
+        else:
+            column.append(path)
+    out = []
+    for column in columns:
+        stack = [column[0]]
+        for path in column[1:]:
+            if abs(getattr(_box(path), a0) - getattr(_box(stack[-1]), a1)) <= EDGE_TOL:
+                stack.append(path)
+            else:
+                out.append(stack)
+                stack = [path]
+        out.append(stack)
+    return out
+
+
+def _category_names(
+    frame: BBox, words: Sequence[TextSpan], legend_labels: set[str], *, vertical: bool
+) -> list[tuple[float, str]]:
+    """The non-numeric spans labelling categories: below the frame (vertical bars) or left of it, by position."""
+    out = []
+    for span in words:
+        box, text = span.provenance.bbox, span.text.strip()
+        if box is None or not text or text in legend_labels or parse_number(text) is not None:
+            continue
+        if (
+            vertical
+            and frame.y1 - EDGE_TOL <= box.y0 <= frame.y1 + LABEL_REACH
+            and frame.x0 <= box.x1
+            and box.x0 <= frame.x1
+        ):
+            out.append(((box.x0 + box.x1) / 2, text))
+        elif (
+            not vertical
+            and frame.x0 - LABEL_REACH <= box.x1 <= frame.x0 + EDGE_TOL
+            and frame.y0 <= box.y1
+            and box.y0 <= frame.y1
+        ):
+            out.append(((box.y0 + box.y1) / 2, text))
+    return sorted(out)
+
+
+def _category(position: float, names: Sequence[tuple[float, str]]) -> str | None:
+    """The name nearest ``position`` -- within half the way to its neighbors, or ``LABEL_REACH`` alone -- else None."""
+    if not names:
+        return None
+    k = min(range(len(names)), key=lambda i: abs(names[i][0] - position))
+    at = names[k][0]
+    reach = min(
+        (abs(names[j][0] - at) / 2 for j in (k - 1, k + 1) if 0 <= j < len(names)),
+        default=LABEL_REACH,
+    )
+    return names[k][1] if abs(position - at) <= reach else None
+
+
+def _bar(
+    page: Page,
+    stack: Sequence[VectorPath],
+    value: Axis,
+    names: Sequence[tuple[float, str]],
+    legend: Sequence[tuple[str, tuple[float, ...]]],
+    *,
+    vertical: bool,
+) -> Bar:
+    """One stack as a bar: its segments from the end nearer value zero outward, each matched to its legend fill."""
+    lo, hi = ('y0', 'y1') if vertical else ('x0', 'x1')
+    across = ('x0', 'x1') if vertical else ('y0', 'y1')
+    first, last = getattr(_box(stack[0]), lo), getattr(_box(stack[-1]), hi)
+    v_first, v_last = (float(v) for v in value.to_data(np.array([first, last])))
+    outward = abs(v_first) <= abs(v_last)  # the stack grows from its lo edge; else from its hi edge
+    segments = []
+    for path in stack if outward else reversed(stack):
+        b = _box(path)
+        at_lo, at_hi = (float(v) for v in value.to_data(np.array([getattr(b, lo), getattr(b, hi)])))
+        base, top = (at_lo, at_hi) if outward else (at_hi, at_lo)
+        fill = path.fill or ()
+        segments.append(BarSegment(base, top, fill, _legend_label(page, path, legend), path.provenance))
+    b0 = _box(stack[0])
+    position = (getattr(b0, across[0]) + getattr(b0, across[1])) / 2
+    return Bar(_category(position, names), position, tuple(segments))
+
+
+def _legend_label(page: Page, path: VectorPath, legend: Sequence[tuple[str, tuple[float, ...]]]) -> str | None:
+    """The legend label whose swatch fill equals the segment's (to ``FILL_TOL``); None when the page has no legend."""
+    if not legend:
+        return None
+    fill = path.fill or ()
+    for label, swatch in legend:
+        if len(swatch) == len(fill) and all(abs(a - b) <= FILL_TOL for a, b in zip(swatch, fill, strict=True)):
+            return label
+    msg = (
+        f'page {page.number}: the bar at {tuple(round(v, 1) for v in _box(path))} has fill '
+        f'{tuple(round(v, 3) for v in fill)}, which no legend swatch ({", ".join(label for label, _ in legend)}) '
+        'carries: an unmatched bar fill'
+    )
+    raise UnmatchedBarFill(msg)

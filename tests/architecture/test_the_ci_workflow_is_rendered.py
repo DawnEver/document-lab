@@ -18,6 +18,7 @@ def test_the_repo_runs_the_family_pr_lifecycle() -> None:
         'ci.yml',
         'continue.yml',
         'merge-tick.yml',
+        'relock.yml',  # gained 2026-12-07 with the c159440 relock (the kit renders it)
     }
 
 

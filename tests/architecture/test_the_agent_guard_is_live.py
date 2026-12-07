@@ -25,6 +25,7 @@ _SHIPPED: Final = frozenset(
         'BARE-INTERPRETER',
         'BARE-PYTHON',
         'BARE-TEST-INVOCATION',
+        'BOXED-CARGO',  # gained 2026-12-07 with the c159440 relock
         'CI-CRON-NEEDS-CONSENT',  # gained 2026-11-17 with dev-lab b9875921
         'COMMIT-HOOKS-RUN',  # gained 2026-11-13 with dev-lab 6cc2d023
         'CONSENT-CODE-FROM-THE-USER',
@@ -48,12 +49,15 @@ _SHIPPED: Final = frozenset(
         'PUSH-FORCE',
         'PUSH-NO-VERIFY',
         'PUSH-REMOTE-DELETE',
+        'RECORDS-NEVER-LAND-IN-SCRATCH',  # gained 2026-12-07 with the c159440 relock
         'RECURSIVE-DELETE',
         'RECURSIVE-GREP',
         'REMOTE-WRITE-THROUGH-A-DOOR',
         'REPORTS-LIVE-IN-MEMORY',
+        'SLEEP-POLL',  # gained 2026-12-07 with the c159440 relock
         'STATUS-VIA-DOORS',
         'SUBAGENT-NO-PUSH',
+        'TASK-AUTHORITY-FROM-THE-HARNESS',  # gained 2026-12-07 with the c159440 relock
         'TRACKED-CITES-NO-EPHEMERAL',  # gained 2026-11-17 with dev-lab b9875921
         'TREE-HAS-A-LIVE-RUN',
         'USER-FROZEN-FILES',  # gained 2026-11-26 with dev-lab 3a494be5

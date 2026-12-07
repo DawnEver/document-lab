@@ -491,9 +491,19 @@ def _strips(
         jobs.append((path, frame))
 
     def read_strip(job: tuple[Path, np.ndarray]) -> list[_Word]:
+        # A corner with no characters is the common case: Tesseract answers it with _TOO_FEW (exit 1) or with no
+        # PAGE XML at all, and either is no words there; every other failure stays the refusal _run names.
         path, frame = job
-        xml = _run([tesseract[0], str(path), *tesseract[1:], '--dpi', dpi, *_STRIP, 'page'])
-        return _words(xml, frame, reading, name)
+        try:
+            xml = _run([tesseract[0], str(path), *tesseract[1:], '--dpi', dpi, *_STRIP, 'page'])
+        except OSError as failed:
+            if _TOO_FEW in str(failed):
+                return []
+            raise
+        try:
+            return _words(xml, frame, reading, name)
+        except ET.ParseError:
+            return []
 
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:  # each a process of its own: they wait, not compute, here
         found = [word for words in pool.map(read_strip, jobs) for word in words]

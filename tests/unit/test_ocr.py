@@ -79,8 +79,12 @@ class FakeTesseract:
         self.version = VERSION
         self.images: list[tuple[str, bytes]] = []
         self.commands: list[list[str]] = []
+        self.strips: list[list[str]] = []
 
     def __call__(self, command: list[str]) -> str:
+        if ocr._STRIP[-1] in command:  # a running corner read by itself: blank here, kept apart from the page's reads
+            self.strips.append(command)
+            return ''
         self.commands.append(command)
         if command[1] == '--version':
             return self.version
@@ -430,8 +434,11 @@ def test_a_fax_image_placed_turned_is_handed_with_its_placement_as_the_tiff_s_or
 def test_a_group_3_fax_image_s_coding_is_stated_in_its_tiff(tmp_path, tesseract, params, compression, t4):
     pdf = fax_pdf(tmp_path / 'fax.pdf', b'coded rows', f'{params} /Columns 64 /BlackIs1 true')
     fake = tesseract(page())
-    # The bytes are no fax coding: only their TIFF is judged, never decoded to be measured (the renderer refuses them).
-    text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES, deskew_above=None)
+    # The bytes are no fax coding: only their TIFF is judged, never decoded to be measured (the renderer refuses them);
+    # the running corners are cut from the drawn page, so they are not read here.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ocr, '_strips', lambda *_args, **_kwargs: [])
+        text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES, deskew_above=None)
     ((_, handed),) = fake.images
     tags = tiff_tags(handed)
     assert (tags[259], tags.get(292), tags[262]) == (compression, t4, 1)  # BlackIs1: BlackIsZero
@@ -696,3 +703,38 @@ def test_a_sparse_word_over_a_word_already_read_in_the_foot_is_not_added_twice()
     page = (0.0, 0.0, 400.0, 1000.0)
     read = [_word('13', (350, 960, 370, 980))]
     assert ocr._running_extras(read, [_word('13', (351, 961, 371, 981), line=5)], page) == []
+
+
+def _blank_pdf(path: Path) -> Path:
+    document = pymupdf.open()
+    document.new_page(width=400, height=1000)
+    document.save(path)
+    return path
+
+
+def _strips(pdf: Path, folder: Path) -> list:
+    folder.mkdir()
+    box = (0.0, 0.0, 400.0, 1000.0)
+    return ocr._strips(pdf, 1, box, tesseract=['tesseract'], name='eng', reading=0, read=[], folder=folder)
+
+
+@pytest.mark.parametrize('answer', ['too few', 'empty', 'not xml'])
+def test_a_blank_running_corner_tesseract_reads_nothing_on_is_no_words(monkeypatch, tmp_path, answer):
+    def blank(command: list[str]) -> str:
+        if answer == 'too few':
+            msg = f'{" ".join(command)} failed (1): {ocr._TOO_FEW}. Skipping this page'
+            raise OSError(msg)
+        return '' if answer == 'empty' else 'Empty page!!'
+
+    monkeypatch.setattr(ocr, '_run', blank)
+    assert _strips(_blank_pdf(tmp_path / 'blank.pdf'), tmp_path / 'strips') == []
+
+
+def test_any_other_tesseract_failure_on_a_running_corner_is_still_refused(monkeypatch, tmp_path):
+    def broken(command: list[str]) -> str:
+        msg = f'{" ".join(command)} failed (1): Error opening data file eng.traineddata'
+        raise OSError(msg)
+
+    monkeypatch.setattr(ocr, '_run', broken)
+    with pytest.raises(OSError, match='traineddata'):
+        _strips(_blank_pdf(tmp_path / 'blank.pdf'), tmp_path / 'strips')

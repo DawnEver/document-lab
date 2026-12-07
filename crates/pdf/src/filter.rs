@@ -609,17 +609,17 @@ mod tests {
 
     #[test]
     fn the_tiff_predictor_reads_every_pdf_component_width() {
-        // 8 bits, two colours: each component adds the one a pixel left.
+        // 8 bits, two colors: each component adds the one a pixel left.
         assert_eq!(
             tiff_run(8, 2, 3, &[1, 2, 1, 1, 1, 1]).unwrap(),
             [1, 2, 2, 3, 3, 4]
         );
-        // 16 bits, one colour, big-endian, wrapping modulo 2^16.
+        // 16 bits, one color, big-endian, wrapping modulo 2^16.
         assert_eq!(
             tiff_run(16, 1, 2, &[0xFF, 0xFF, 0x00, 0x02]).unwrap(),
             [0xFF, 0xFF, 0x00, 0x01]
         );
-        // 4 bits, one colour: 3, +2, +15 (mod 16) -> 3, 5, 4; the pad nibble stays.
+        // 4 bits, one color: 3, +2, +15 (mod 16) -> 3, 5, 4; the pad nibble stays.
         assert_eq!(tiff_run(4, 1, 3, &[0x32, 0xF7]).unwrap(), [0x35, 0x47]);
         // 2 bits: 1, +1, +1, +2 -> 1, 2, 3, 1.
         assert_eq!(

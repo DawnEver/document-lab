@@ -814,7 +814,7 @@ fn a_jpx_image_s_decode_is_ignored_only_where_it_states_no_color_space() {
     assert_eq!(
         jp2_levels("/ColorSpace /DeviceGray /Decode [1 0]"),
         [215, 55],
-        "/ColorSpace stated: /Decode honoured"
+        "/ColorSpace stated: /Decode honored"
     );
     assert_eq!(
         jp2_levels("/Decode [1 0]"),

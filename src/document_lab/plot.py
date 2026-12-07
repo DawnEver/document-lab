@@ -262,7 +262,7 @@ class UnreadableTickLabels(ValueError):
 
 
 class UnmatchedBarFill(ValueError):
-    """A bar segment's fill is no legend swatch's: labelling it by the nearest color would guess its series."""
+    """A bar segment's fill is no legend swatch's: labeling it by the nearest color would guess its series."""
 
 
 class HatchedBars(ValueError):
@@ -2456,7 +2456,7 @@ def _stacks(segments: Sequence[VectorPath], *, vertical: bool) -> list[list[Vect
 def _category_names(
     frame: BBox, words: Sequence[TextSpan], legend_labels: set[str], *, vertical: bool
 ) -> list[tuple[float, str]]:
-    """The non-numeric spans labelling categories: below the frame (vertical bars) or left of it, by position."""
+    """The non-numeric spans labeling categories: below the frame (vertical bars) or left of it, by position."""
     out = []
     for span in words:
         box, text = span.provenance.bbox, span.text.strip()

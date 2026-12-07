@@ -21,7 +21,10 @@ from document_lab.formula import MODELS
 from document_lab.regions import UNNUMBERED
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from document_lab.markdown import Headings
+    from document_lab.pagecheck import Break
 
 __all__ = ['main']
 
@@ -197,7 +200,34 @@ def _pages(args: argparse.Namespace) -> int:
         emit(f'pictures without a text layer: pages {list(done.unread)}; `document-lab ocr` lays one')
     if blank := [n for n in done.textless if n not in done.unread]:
         emit(f'pages without text (blank, or drawings only): {blank}')
-    return 0
+    for shape in done.odd:
+        emit(f'page shape: {shape.words()}')
+    return _numbering(done.numbering)
+
+
+def _numbering(breaks: Sequence[Break]) -> int:
+    """Say where the printed page numbers break; 1 when they do, else 0."""
+    for found in breaks:
+        emit(f'page numbers: {found.words()}')
+    return 1 if breaks else 0
+
+
+def _capture_files(args: argparse.Namespace) -> int:
+    """``capture-files``, then -- for a capture with a text layer (``--ocr``) -- its printed page numbers checked."""
+    status = capture_cli.run_files(args)
+    if args.ocr is None:
+        return status
+    from document_lab.pagecheck import audit, odd_shapes  # noqa: PLC0415 -- the capture alone needs no reader
+    from document_lab.pdf import read_pdf  # noqa: PLC0415
+
+    for taken in sorted(args.out.glob('*.pdf')):
+        if not taken.name.endswith('.partial.pdf'):
+            emit(f'{taken.name}:')
+            taken_pdf = read_pdf(taken)
+            for shape in odd_shapes(taken_pdf):
+                emit(f'page shape: {shape.words()}')
+            status = max(status, _numbering(audit(taken_pdf)))
+    return status
 
 
 def _paper(args: argparse.Namespace) -> int:
@@ -284,7 +314,7 @@ def _structure(found: Headings) -> None:
 _RUN = {
     'capture': capture_cli.run,
     'capture-merge': capture_cli.run_merge,
-    'capture-files': capture_cli.run_files,
+    'capture-files': _capture_files,
     'ocr': _ocr,
     'pages': _pages,
     'paper': _paper,

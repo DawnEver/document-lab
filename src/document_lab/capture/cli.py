@@ -239,6 +239,22 @@ def add_merge_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser
     return merge
 
 
+def page_list(text: str) -> tuple[int, ...]:
+    """``--pages``: comma-separated pages and ``a-b`` ranges as the pages they name, in order, each once."""
+    pages: list[int] = []
+    for part in (p.strip() for p in text.split(',')):
+        low, dash, high = part.partition('-')
+        if not low.isdecimal() or (dash and not high.isdecimal()):
+            msg = f'{part!r} names no page: pages are numbers and ranges like 5-9'
+            raise argparse.ArgumentTypeError(msg)
+        first, last = int(low), int(high) if dash else int(low)
+        if first < 1 or last < first:
+            msg = f'{part!r} is no page or range of pages (they count from 1, upward)'
+            raise argparse.ArgumentTypeError(msg)
+        pages.extend(n for n in range(first, last + 1) if n not in pages)
+    return tuple(pages)
+
+
 def add_files_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     """Add the ``capture-files`` subcommand to ``sub`` and return its parser."""
     files = sub.add_parser(
@@ -286,6 +302,13 @@ def add_files_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser
         metavar='PATH',
         help='the run stops when a file appears here: the page in hand is finished, its pages kept as '
         '<name>.partial.pdf, and the PDFs after it are left for the next run -- the safe word of a long run',
+    )
+    files.add_argument(
+        '--pages',
+        type=page_list,
+        metavar='PAGES',
+        help='take just these pages, each gone to directly, e.g. 103,107,290-295: to retake what a run lost (the PDF '
+        'written holds them in the order given, not the whole document)',
     )
     files.add_argument('--dpi', type=float, default=SCREEN_DPI, help='pixels per inch the pages are laid out at')
     files.add_argument(
@@ -358,7 +381,9 @@ def _attempt(
             chosen = desktop.select(memory(), desktop.recall(desktop.virtual_screen(), memory()) or shown)
             marked = desktop.area(chosen)
         shapes = files.page_shapes(pdf)
-        taken = files.page_through(window, viewer, out, area=marked, shapes=shapes, dpi=args.dpi, gate=gate, park=park)
+        taken = files.page_through(
+            window, viewer, out, area=marked, shapes=shapes, dpi=args.dpi, gate=gate, park=park, only=args.pages
+        )
         if args.ocr is not None:
             from document_lab.ocr import TesseractPlaces, text_layer  # noqa: PLC0415
 

@@ -36,6 +36,17 @@ def test_two_lost_pages_are_one_break_naming_both(tmp_path):
     assert audit(read) == (Break(page=4, expected=4, read=6),)
 
 
+def test_numbering_that_starts_over_is_no_break(tmp_path):
+    # a BS EN adopts an IEC text behind its own front pages: the text is numbered from 2 again, no page is lost
+    read = _pdf(tmp_path / 'again.pdf', [None, '1', '2', '3', '4', '2', '3', '4', '5', '6'])
+    assert audit(read) == ()
+
+
+def test_a_page_lost_after_numbering_started_over_is_still_found(tmp_path):
+    read = _pdf(tmp_path / 'again-lost.pdf', ['1', '2', '3', '4', '2', '3', '5', '6', '7'])
+    assert audit(read) == (Break(page=7, expected=7, read=5),)
+
+
 def test_a_repeated_page_is_found_by_the_number_that_stands_still(tmp_path):
     read = _pdf(tmp_path / 'twice.pdf', ['1', '2', '3', '3', '4', '5'])
     assert audit(read) == (Break(page=4, expected=4, read=3),)

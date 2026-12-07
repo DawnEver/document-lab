@@ -9,7 +9,9 @@ blank page) is passed over.
 
 A run is the one offset ``physical page - printed number`` the pages share. A page that does not share it is a
 :class:`Break` only when the next page that prints a number shares another offset with it: one page off alone is a
-misread (OCR noise), never a break. A document that prints no number is not judged: nothing is said of it.
+misread (OCR noise), never a break. A number far below the run's is a text numbered afresh (a BS EN's adopted IEC text
+begins again behind the front pages the adoption adds): the run goes on from it, and nothing is said. Only a gap (pages
+lost) or the number standing still (a page repeated) is a break. A document that prints no number is not judged.
 
 A page whose shape (height over width) is not the shape most pages have is an :class:`Odd` page. That proves nothing: a
 landscape page a viewer fitted whole is odd, and so is one it cut at the side (a viewer that keeps its zoom from page to
@@ -60,10 +62,10 @@ class Break:
                 f'{self.expected} follows'
             )
         else:
-            what = f'it prints {self.read} after {self.expected - 1}: a page repeated, or the numbering starts over'
+            what = f'it prints {self.read} again: a page repeated'
         return (
             f'page {self.page}: {what}; a capture lost its pages -- take it again '
-            '(`document-lab capture-files --overwrite`), or, for a document the numbers start over in, ignore this'
+            '(`document-lab capture-files --overwrite`)'
         )
 
 
@@ -123,7 +125,9 @@ def _breaks(found: list[set[int]], *, roman: bool) -> list[Break]:
             continue  # on the run, or alone off it (a misread), or the last page and nothing confirms it
         if shared := offsets & after:
             moved = min(shared)
-            out.append(Break(page, page - offset, page - moved, roman=roman))
+            expected, read = page - offset, page - moved
+            if read >= expected - 1:  # a gap, or the number standing still; a number far back is a text numbered afresh
+                out.append(Break(page, expected, read, roman=roman))
             offset = moved
     return out
 

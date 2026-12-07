@@ -153,7 +153,7 @@ def capture(tmp_path: Path, rows: int = 300, cols: int = 400) -> tuple[Path, np.
 def one_image(path: Path, *, size: tuple[int, int], space: str, bits: int, codec: str | None, data: bytes) -> Path:
     """A one-page PDF of one image, as many points across and down as it has samples (``size``)."""
     writer = _pdf.create(path)
-    writer.image_page(*size, space, bits, codec, data, *size)
+    writer.image_page(*size, space, bits, data, *size, filter=codec)
     writer.close()
     return path
 

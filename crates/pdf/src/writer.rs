@@ -3,9 +3,10 @@
 //! length costs one page of memory. [`Writer::finish`] adds the text layers' font, the page tree, the catalog and
 //! the cross-reference table (ISO 32000-2 sections 7.5 and 7.7).
 //!
-//! An image is handed in as stored: its samples, encoded or not, and the name of the filter they are encoded with;
-//! it is written as given, as is every stream of a copied page. The streams the writer builds itself -- a page's
-//! drawing, a text layer, its font's `/ToUnicode` -- it compresses (`FlateDecode`, zlib) at the [`Writer`]'s level. <!-- spelling-ignore-line: the PDF name -->
+//! An image is handed in as raw samples, which the writer compresses itself, or already encoded with a filter it
+//! names (a JPEG as `DCTDecode`), written as given, as is every stream of a copied page. The streams the writer
+//! builds or compresses -- raw image samples, a page's drawing, a text layer, its font's `/ToUnicode` -- are
+//! deflated (`FlateDecode`, zlib) at the [`Writer`]'s level. <!-- spelling-ignore-line: the PDF name -->
 //!
 //! A text layer ([`Writer::copy_page_with_text`]) shows each word in render mode 3 -- invisible -- stretched over
 //! the box it is seen in, along the baseline it is seen on (a table set sideways, a scan fed askew), so selecting and
@@ -69,7 +70,7 @@ struct LayerFont {
     chars: Vec<char>,
 }
 
-/// An image as stored in the file: its samples, and the filter they are encoded with.
+/// An image to write: its raw samples, or its samples encoded with the filter it names.
 #[derive(Debug, Clone, Copy)]
 pub struct Image<'a> {
     /// Samples across.
@@ -80,9 +81,10 @@ pub struct Image<'a> {
     pub space: &'a [u8],
     /// Bits per sample component: 1, 2, 4, 8 or 16.
     pub bits: u8,
-    /// The filter `data` is encoded with (`FlateDecode`, `DCTDecode`, ...); None for raw samples. <!-- spelling-ignore-line: the PDF name -->
+    /// The filter `data` is already encoded with (`DCTDecode`, ...), written as given; None for raw samples, which
+    /// the writer deflates at its level.
     pub filter: Option<&'a [u8]>,
-    /// The samples as stored.
+    /// The samples, raw or as `filter` encodes them.
     pub data: &'a [u8],
 }
 
@@ -167,12 +169,15 @@ impl<W: Write> Writer<W> {
             b"BitsPerComponent".to_vec(),
             Object::Integer(image.bits.into()),
         );
-        if let Some(filter) = image.filter {
-            dict.insert(b"Filter".to_vec(), name(filter));
+        match image.filter {
+            Some(filter) => {
+                dict.insert(b"Filter".to_vec(), name(filter));
+                self.stream(xobject, &dict, image.data)?;
+            }
+            None => self.own_stream(xobject, dict, image.data)?,
         }
-        self.stream(xobject, &dict, image.data)?;
         let draw = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q", real(width), real(height));
-        self.own_stream(content, draw.as_bytes())?;
+        self.own_stream(content, Dict::new(), draw.as_bytes())?;
         let mut images = Dict::new();
         images.insert(IMAGE.to_vec(), reference(xobject));
         let mut resources = Dict::new();
@@ -353,8 +358,8 @@ impl<W: Write> Writer<W> {
         }
         shows.push_str("ET\n");
         let (save, layer) = (self.reserve(), self.reserve());
-        self.own_stream(save, b"q\n")?;
-        self.own_stream(layer, shows.as_bytes())?;
+        self.own_stream(save, Dict::new(), b"q\n")?;
+        self.own_stream(layer, Dict::new(), shows.as_bytes())?;
         let mut contents = vec![reference(save)];
         if let Some(drawn) = own.get(b"Contents").and_then(Object::as_array) {
             contents.extend_from_slice(drawn);
@@ -388,7 +393,7 @@ impl<W: Write> Writer<W> {
             cmap.push_str("endbfchar\n");
         }
         cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-        self.own_stream(to_unicode, cmap.as_bytes())?;
+        self.own_stream(to_unicode, Dict::new(), cmap.as_bytes())?;
         let mut dict = Dict::new();
         dict.insert(b"Type".to_vec(), name(b"FontDescriptor"));
         dict.insert(b"FontName".to_vec(), name(GLYPHLESS));
@@ -502,9 +507,8 @@ impl<W: Write> Writer<W> {
         self.put(&bytes)
     }
 
-    /// A stream the writer built: `data` compressed, `/FlateDecode`. <!-- spelling-ignore-line: the PDF name -->
-    fn own_stream(&mut self, number: u32, data: &[u8]) -> Result<()> {
-        let mut dict = Dict::new();
+    /// A stream the writer compresses: `data` deflated, `dict` given `/FlateDecode`. <!-- spelling-ignore-line: the PDF name -->
+    fn own_stream(&mut self, number: u32, mut dict: Dict, data: &[u8]) -> Result<()> {
         dict.insert(b"Filter".to_vec(), name(b"FlateDecode")); // spelling-ignore-line: the PDF name
         let deflated = miniz_oxide::deflate::compress_to_vec_zlib(data, self.level);
         self.stream(number, &dict, &deflated)

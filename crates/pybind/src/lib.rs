@@ -702,23 +702,23 @@ impl Writer {
     }
 
     /// Add a page `page_width` x `page_height` points showing an image over all of it: `width` x `height` samples
-    /// in `space` (`DeviceGray`, `DeviceRGB`, `DeviceCMYK`), `bits` a component, `data` as stored, encoded with
-    /// `filter` (None: raw).
+    /// in `space` (`DeviceGray`, `DeviceRGB`, `DeviceCMYK`), `bits` a component, `data` raw -- the writer deflates
+    /// them at its level -- or already encoded with `filter` (a JPEG's `DCTDecode`), written as given.
     #[expect(
         clippy::too_many_arguments,
         reason = "an image's every stored attribute, each a plain value"
     )]
-    #[pyo3(signature = (width, height, space, bits, filter, data, page_width, page_height))]
+    #[pyo3(signature = (width, height, space, bits, data, page_width, page_height, *, filter = None))]
     fn image_page(
         &mut self,
         width: u32,
         height: u32,
         space: &str,
         bits: u8,
-        filter: Option<&str>,
         data: &[u8],
         page_width: f64,
         page_height: f64,
+        filter: Option<&str>,
     ) -> PyResult<()> {
         let image = Image {
             width,

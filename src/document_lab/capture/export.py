@@ -1,7 +1,7 @@
 """A captured image to a PDF or a PNG, written as its rows arrive: a capture of any length costs a page of memory.
 
 :class:`PdfWriter` cuts pages at a page height -- or, ``'auto'``, on the reader's own page separators
-(`document_lab.capture.pages`) -- one image per page, pixels kept losslessly (deflated); each page goes to the file
+(`document_lab.capture.pages`) -- one image per page, pixels kept losslessly (deflated by the writer); each page goes to the file
 as it is cut (`document_lab._pdf`'s writer), so the document is never held whole. :class:`PngWriter` compresses rows
 as they come and fills the height in at the end. Both write ``<name>.part`` beside the target and rename it into place
 when closed -- also when the capture stopped early -- so a reader never sees a half-written file under the real name.
@@ -12,7 +12,6 @@ is `document_lab.ocr`'s, laid over the finished PDF.
 
 from __future__ import annotations
 
-import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Self
 
@@ -49,12 +48,13 @@ def a4_page_height(width: int) -> int:
 
 
 def image_page(pdf: _pdf.Writer, image: np.ndarray, dpi: float) -> None:
-    """Add ``image`` (``(h, w, 3+)`` uint8) to ``pdf`` as a page of its own, ``dpi`` pixels to the inch, deflated."""
+    """Add ``image`` (``(h, w, 3+)`` uint8) to ``pdf`` as a page of its own, ``dpi`` pixels to the inch.
+
+    Its samples go raw: the writer deflates them at its level.
+    """
     rgb = np.ascontiguousarray(image[..., :3], dtype=np.uint8)
     height, width = rgb.shape[:2]
-    data = zlib.compress(rgb.tobytes())
-    deflated = 'FlateDecode'  # spelling-ignore-line: the PDF filter's own name
-    pdf.image_page(width, height, 'DeviceRGB', 8, deflated, data, width * 72 / dpi, height * 72 / dpi)
+    pdf.image_page(width, height, 'DeviceRGB', 8, rgb.tobytes(), width * 72 / dpi, height * 72 / dpi)
 
 
 class _Pages:
@@ -263,7 +263,7 @@ class PngWriter:
         self._out.write(png.SIGNATURE)
         self._header = self._out.tell()
         self._out.write(png.header(width, 0, 3))
-        self._zip = zlib.compressobj(png.LEVEL)
+        self._zip = png.deflater()
 
     def __enter__(self) -> Self:
         """The writer, closed on leaving."""

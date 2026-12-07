@@ -11,7 +11,8 @@ consumer's vocabulary here -- schemas live in consumers. Modules and usage: `REA
 ## Rules here
 
 - Dependency arrow: `paper`, `ai` -> `extract`; `paper` -> `agreement`, `markdown`, `regions`, `pdf`, `formula`;
-  `per_page` -> `agreement`, `markdown`, `regions`, `tables`, `ink`, `pdf`, `png`, `formula`; `formula` imports nothing
+  `per_page` -> `agreement`, `markdown`, `regions`, `tables`, `ink`, `pdf`, `png`, `formula`, `pagecheck`;
+  `pagecheck` -> `layout` (a capture's printed page numbers run on, or a page was lost); `formula` imports nothing
   of ours (torch and transformers only when asked); `agreement` -> `markdown`, `regions`; `regions` -> `tables`;
   `markdown`, `regions` -> `tags` -> `layout` -> `ir`; `tables` -> `layout`; `ink` -> `ir` (`regions` takes its drawings, `tables` a scan's rulings, as boxes, never pixels);
   `extract` -> `plot`, `pdf`, `html` -> `numbers` -> `ir`; `plot` -> `glyphs` -> `strokefont`, `fonts`; `pdf` -> `fonts`

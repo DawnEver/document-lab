@@ -672,3 +672,27 @@ def test_a_page_skewed_no_more_than_the_option_is_handed_exactly_as_it_is(tmp_pa
     assert reading.deskewed
     (reading,) = text_layer(pdf, tmp_path / 'ocr.pdf', places=PLACES, deskew_above=None).readings
     assert (reading.skew, reading.deskewed) == (None, False)
+
+
+def _word(text, box, line=0):
+    return ocr._Word(text, box, 0.0, (0, line), 0.9, False)
+
+
+def test_the_sparse_reading_adds_a_page_number_the_page_reading_missed_and_only_there():
+    page = (0.0, 0.0, 400.0, 1000.0)
+    body = _word('Clause', (50, 400, 120, 420))
+    sparse = [
+        _word('Clause', (50, 401, 120, 421)),  # in the body: the page reading has it
+        _word('stray', (200, 500, 240, 520), line=1),  # in the body, not read: left out (the band is the margin's)
+        _word('13', (350, 960, 370, 980), line=2),  # in the foot, unread: added
+        _word('EN', (50, 20, 80, 40), line=3),  # in the head, unread: added
+    ]
+    added = ocr._running_extras([body], sparse, page)
+    assert [w.text for w in added] == ['13', 'EN']
+    assert all(w.line[1] >= ocr._SPARSE_LINES for w in added)  # never one line with the page reading's
+
+
+def test_a_sparse_word_over_a_word_already_read_in_the_foot_is_not_added_twice():
+    page = (0.0, 0.0, 400.0, 1000.0)
+    read = [_word('13', (350, 960, 370, 980))]
+    assert ocr._running_extras(read, [_word('13', (351, 961, 371, 981), line=5)], page) == []

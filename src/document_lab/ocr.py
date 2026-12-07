@@ -38,7 +38,8 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Self
 
@@ -81,6 +82,15 @@ _VERTICAL: Final = {'left-to-right': False, 'right-to-left': False, 'top-to-bott
 #: Tesseract's options for PAGE XML of each word in a box, and its config for PAGE XML.
 _PAGE_XML: Final = ('-c', 'page_xml_level=1', '-c', 'page_xml_polygon=0')
 _CURVE_SAMPLES: Final = 1  # a page's paths are not looked at
+#: The share of a page's height, at its top and at its foot, that is its running band: Tesseract's page segmentation
+#: drops a page number standing alone in it, so each corner of the band is read again by itself (:func:`_strips`).
+_RUNNING_BAND: Final = 0.085
+#: The strips of a running band read again: its left and its right half, as shares of the page's width.
+_HALVES: Final = ((0.0, 0.5), (0.5, 1.0))
+#: Tesseract's options for a strip that is one line: a single text line, and only what a page number is made of.
+_STRIP: Final = ('--psm', '7', '-c', 'tessedit_char_whitelist=0123456789ivxIVX')
+#: Added to the line numbers of the strips' words, past any line of the page reading.
+_SPARSE_LINES: Final = 100_000
 #: An image's placement (the reader's: turned, rows reversed, columns reversed) when it shows its samples as stored.
 _UPRIGHT: Final = (False, False, False)
 _TIFF_SHORT: Final = 3
@@ -443,6 +453,62 @@ def _words(page: str, frame: np.ndarray, reading: int, name: str) -> list[_Word]
     return out
 
 
+def _running_extras(read: list[_Word], sparse: list[_Word], box: Box) -> list[_Word]:
+    """The words of ``sparse`` that stand in the top or foot band of the page ``box`` and overlap no word of ``read``.
+
+    Tesseract's page segmentation drops what stands alone, small, in a margin -- a page number -- where a strip read by
+    itself finds it. Those words are added to the page's reading, never replacing a word read: their lines are numbered
+    past the page reading's, so no line of the one is taken for a line of the other.
+    """
+    _, y0, _, y1 = box
+    band = _RUNNING_BAND * (y1 - y0)
+    taken = [w.covers() for w in read]
+
+    def clear(word: _Word) -> bool:
+        left, top, right, bottom = word.covers()
+        centre = (top + bottom) / 2
+        if not (centre < y0 + band or centre > y1 - band):
+            return False
+        return not any(a < right and left < c and b < bottom and top < d for a, b, c, d in taken)
+
+    return [replace(w, line=(w.line[0], w.line[1] + _SPARSE_LINES)) for w in sparse if clear(w)]
+
+
+def _strips(
+    pdf: Path, number: int, box: Box, *, tesseract: list[str], name: str, reading: int, read: list[_Word], folder: Path
+) -> list[_Word]:
+    """The words the running band of page ``number`` has beside ``read``: each corner of it read by itself.
+
+    The band's two halves, at the page's top and at its foot, are cut from the picture as the page shows it and each
+    read as one line of page-number characters (:data:`_STRIP`); what is read there and overlaps nothing of ``read`` is
+    added (:func:`_running_extras`).
+    """
+    pixels = read_raster(pdf, number, BBox(*box), dpi=None).pixels
+    rows, columns = pixels.shape[:2]
+    dpi = str(round(columns * 72 / (box[2] - box[0])))
+    band = round(_RUNNING_BAND * rows)
+    whole = _frame(box, (columns, rows), 0.0, 0)
+    jobs = []
+    for n, (top, bottom, left, right) in enumerate(
+        (top, bottom, left, right) for top, bottom in ((0, band), (rows - band, rows)) for left, right in _HALVES
+    ):
+        x0, x1 = round(left * columns), round(right * columns)
+        alone = folder / f'strip{n}'
+        alone.mkdir()
+        path = _pnm(pixels[top:bottom, x0:x1], alone)
+        frame = whole @ np.array([[1, 0, x0], [0, 1, top], [0, 0, 1]], dtype=np.float64)
+        jobs.append((path, frame))
+
+    def read_strip(job: tuple[Path, np.ndarray]) -> list[_Word]:
+        path, frame = job
+        xml = _run([tesseract[0], str(path), *tesseract[1:], '--dpi', dpi, *_STRIP, 'page'])
+        return _words(xml, frame, reading, name)
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:  # each a process of its own: they wait, not compute, here
+        found = [word for words in pool.map(read_strip, jobs) for word in words]
+    return _running_extras(read, found, box)
+
+
 def _surer(readings: list[list[_Word]]) -> list[_Word]:
     """The words of every reading but those whose line another reading reads surer where it lies.
 
@@ -603,7 +669,12 @@ def _recognize(
             dpi = str(round(size[0] * 72 / (box[2] - box[0])))
             page = _run([tesseract[0], str(path), *tesseract[1:], '--dpi', dpi, 'page'])
             frame = _frame(box, size, skew if deskew and skew is not None else 0.0, quarter)
-            readings.append(_words(page, frame, reading, name))
+            read = _words(page, frame, reading, name)
+            if quarter == 0:  # a page number stands alone in a margin: only a strip read by itself sees it
+                read += _strips(
+                    pdf, number, box, tesseract=tesseract, name=name, reading=reading, read=read, folder=folder
+                )
+            readings.append(read)
     unsure = asked.orientation_confidence is not None and (osd is None or (osd[0] != 0 and not sure))
     words = _surer(readings) if len(readings) > 1 else readings[0]
     return words, Reading(number, osd, turn, unsure, skew, deskew)

@@ -55,6 +55,7 @@ from document_lab.ink import Drawing, drawings, rulings
 from document_lab.ir import BBox
 from document_lab.markdown import Headings, headings, page_markdowns
 from document_lab.markdown import table as markdown_table
+from document_lab.pagecheck import audit, odd_shapes
 from document_lab.pdf import read_pdf, read_raster
 from document_lab.regions import Region, Unnumbered, captions_and_prose, regions
 from document_lab.tables import tables
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
 
     from document_lab.ir import Document, Page, Table
     from document_lab.markdown import Placed
+    from document_lab.pagecheck import Break, Odd
 
 __all__ = ['RENDER_DPI', 'Paged', 'write_pages']
 
@@ -100,6 +102,10 @@ class Paged:
     #: Where a tagged PDF's tags and layout's inference disagree, in words (`document_lab.agreement`); empty for an
     #: untagged PDF.
     disagreements: tuple[str, ...] = ()
+    #: Where the pages' printed numbers break (`document_lab.pagecheck`): a page lost from, or repeated in, the file.
+    numbering: tuple[Break, ...] = ()
+    #: The pages whose shape is not the usual one (`document_lab.pagecheck.Odd`): to look at, not a fault.
+    odd: tuple[Odd, ...] = ()
 
 
 def _scanned(page: Page) -> bool:
@@ -405,4 +411,6 @@ def write_pages(
             index.append(f'- [page {number}]({name}.md)' + (f' -- {" | ".join(notes)}' if notes else ''))
         put('INDEX.md', ('\n'.join(index) + '\n').encode())
     disagreements = compared.disagreements if compared is not None else ()
-    return Paged(out, len(read.pages), tuple(textless), tuple(unread), structure, disagreements)
+    return Paged(
+        out, len(read.pages), tuple(textless), tuple(unread), structure, disagreements, audit(read), odd_shapes(read)
+    )

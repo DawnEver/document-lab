@@ -356,7 +356,7 @@ fn aes256_key(
     let (owner, user) = (entries.0.get(..48)?, entries.1.get(..48)?);
     let hash = |salt: &[u8], udata: &[u8]| {
         if revision == 5 {
-            Sha256::digest([password, salt, udata].concat()).to_vec()
+            Some(Sha256::digest([password, salt, udata].concat()).to_vec())
         } else {
             hash_2b(password, salt, udata)
         }
@@ -367,27 +367,29 @@ fn aes256_key(
         dec.decrypt_padded::<NoPadding>(&mut buf).ok()?;
         Some(buf)
     };
-    if hash(&owner[32..40], user) == owner[..32] {
-        return unwrap(&hash(&owner[40..48], user), wrapped.0);
+    if hash(&owner[32..40], user)? == owner[..32] {
+        return unwrap(&hash(&owner[40..48], user)?, wrapped.0);
     }
-    if hash(&user[32..40], &[]) == user[..32] {
-        return unwrap(&hash(&user[40..48], &[]), wrapped.1);
+    if hash(&user[32..40], &[])? == user[..32] {
+        return unwrap(&hash(&user[40..48], &[])?, wrapped.1);
     }
     None
 }
 
 /// Algorithm 2.B: revision 6's hash, rounds of AES-128-CBC and SHA-256/384/512 chosen by the data.
-fn hash_2b(password: &[u8], salt: &[u8], udata: &[u8]) -> Vec<u8> {
+///
+/// `None` never happens for a digest at least 32 bytes long (all three are), and the caller reads it as a password
+/// that does not open the file: no input reaches a panic.
+fn hash_2b(password: &[u8], salt: &[u8], udata: &[u8]) -> Option<Vec<u8>> {
     let mut k = Sha256::digest([password, salt, udata].concat()).to_vec();
     let mut round = 0u32;
     loop {
         let block = [password, &k, udata].concat();
         let mut e = block.repeat(64);
         let len = e.len();
-        let enc = cbc::Encryptor::<aes::Aes128>::new_from_slices(&k[..16], &k[16..32])
-            .expect("16-byte key and IV");
-        enc.encrypt_padded::<NoPadding>(&mut e, len)
-            .expect("64 copies are whole blocks");
+        let enc =
+            cbc::Encryptor::<aes::Aes128>::new_from_slices(k.get(..16)?, k.get(16..32)?).ok()?;
+        enc.encrypt_padded::<NoPadding>(&mut e, len).ok()?;
         let selector = e[..16].iter().map(|&b| u32::from(b)).sum::<u32>() % 3;
         k = match selector {
             0 => Sha256::digest(&e).to_vec(),
@@ -395,8 +397,8 @@ fn hash_2b(password: &[u8], salt: &[u8], udata: &[u8]) -> Vec<u8> {
             _ => Sha512::digest(&e).to_vec(),
         };
         round += 1;
-        if round >= 64 && u32::from(*e.last().expect("not empty")) <= round - 32 {
-            return k[..32].to_vec();
+        if round >= 64 && u32::from(*e.last()?) <= round - 32 {
+            return Some(k[..32].to_vec());
         }
     }
 }

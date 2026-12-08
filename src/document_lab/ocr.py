@@ -3,8 +3,8 @@
 Each page that is one image and has no text is recognized by the ``tesseract`` executable in the languages asked
 for (its ``-l``: ``eng``, ``chi_sim+eng``, ``jpn_vert``), run on the image at the resolution it carries and as the
 page shows it -- though its samples be placed turned or mirrored by quarter turns (a scan on a ``/Rotate`` page); a
-placement at another angle is refused. Lossless samples are handed over as a PGM/PPM,
-turned and, under a ``/Decode`` of ``[1 0]``, inverted exactly; any other ``/Decode`` is refused. CCITT fax data goes,
+placement at another angle is refused. Lossless samples are handed over as a PGM/PPM of the reader's 8-bit gray or
+RGB (`Reader.eight_bit`), turned and mapped by their ``/Decode`` exactly. CCITT fax data goes,
 as stored, inside a TIFF (:func:`_fax_tiff`) whose tags say its coding, its black and how it is shown; JPEG and JPEG
 2000 go as their encoded data when shown as stored, and are decoded (`document_lab.pdf.read_raster`) only to be
 measured, or turned, inverted or deskewed; any other codec is refused by name.
@@ -185,19 +185,6 @@ def _tiff_orientation(placement: Placement) -> int:
     return flips[rows_reversed, columns_reversed] + (4 if turned else 0)
 
 
-def _inverted(decode: list[float] | None, components: int, name: str) -> bool:
-    """Whether the ``/Decode`` array ``decode`` inverts each of ``components`` (``[1 0]``).
-
-    Refused, by name, when it maps them otherwise than as stored or inverted.
-    """
-    if decode is None or decode == [0.0, 1.0] * components:
-        return False
-    if decode == [1.0, 0.0] * components:
-        return True
-    msg = f'{name} maps its samples by /Decode {decode}: Tesseract is handed them as stored or inverted only'
-    raise ValueError(msg)
-
-
 def _fax_tiff(
     width: int, height: int, data: bytes, fax: tuple, *, inverted: bool, orientation: int, name: str
 ) -> bytes:
@@ -249,32 +236,20 @@ def _fax_tiff(
     return struct.pack('<2sHI', b'II', 42, _TIFF_HEADER) + directory + data
 
 
-def _lossless(samples: tuple, placement: Placement, name: str) -> np.ndarray | None:
-    """The image ``samples`` (``Reader.image``) as the page shows them, 8-bit rows by columns by components, exactly.
+def _lossless(reader: _pdf.Reader, obj: int, samples: tuple, placement: Placement, name: str) -> np.ndarray | None:
+    """Image ``obj``'s samples (``Reader.image``) as the page shows them, 8-bit rows by columns by components, exactly.
 
-    Lossless samples only, inverted as their ``/Decode`` says; None for a codec's. Refused, by name, when Tesseract
-    could not be handed them.
+    Lossless samples only, as the reader maps them by their ``/Decode`` (``Reader.eight_bit``); None for a codec's.
+    Refused, by name, when Tesseract could not be handed them.
     """
-    width, height, space, components, bits, data, codec, decode, _masked, _fax = samples
-    if codec is not None:
+    if samples[6] is not None:
         return None
-    if components not in {1, 3} or space == 'Indexed':
-        msg = f'{name} is {space} ({components} components): Tesseract is handed gray or RGB samples only'
-        raise ValueError(msg)
-    row = (width * components * bits + 7) // 8
-    stored = np.frombuffer(data, dtype=np.uint8)[: row * height].reshape(height, row)
-    if bits == 16:  # noqa: PLR2004 -- the high byte of each big-endian sample
-        values = stored[:, ::2]
-    elif bits == 8:  # noqa: PLR2004
-        values = stored
-    else:  # 1, 2, 4: each sample spread over 0-255
-        unpacked = np.unpackbits(stored, axis=1)[:, : width * components * bits]
-        weights = 1 << np.arange(bits - 1, -1, -1)
-        levels = unpacked.reshape(height, width * components, bits) @ weights
-        values = (levels * 255 // (2**bits - 1)).astype(np.uint8)
-    if _inverted(decode, components, name):  # exact: each depth's levels spread over 0-255 evenly, so 255 less
-        values = 255 - values
-    return _upright(values[:, : width * components].reshape(height, width, components), placement)
+    try:
+        width, height, components, data = reader.eight_bit(obj)
+    except ValueError as refused:
+        msg = f'{name}: {refused}; Tesseract is handed gray or RGB samples only'
+        raise ValueError(msg) from refused
+    return _upright(np.frombuffer(data, dtype=np.uint8).reshape(height, width, components), placement)
 
 
 def _pnm(rows: np.ndarray, folder: Path) -> Path:
@@ -299,14 +274,16 @@ def _stored_file(samples: tuple, placement: Placement, turn: int, folder: Path, 
     shown as stored, else None (turning or inverting them needs their pixels decoded; a TIFF's Orientation over a
     color JPEG is not honored alike by every Tesseract build). Refused, by name, when no TIFF holds its fax coding.
     """
-    width, height, _space, components, _bits, data, codec, decode, _masked, fax = samples
-    inverted = _inverted(decode, components, name)
+    width, height, _space, _components, _bits, data, codec, inverted, _masked, fax = samples
     if codec == 'CCITTFaxDecode':
+        if inverted is None:
+            msg = f'{name} maps its fax samples by a /Decode that neither keeps nor inverts them: no TIFF holds that'
+            raise ValueError(msg)
         path = folder / 'page.tif'
         orientation = _tiff_orientation(_turned_placement(placement, turn))
         path.write_bytes(_fax_tiff(width, height, data, fax, inverted=inverted, orientation=orientation, name=name))
         return path
-    if placement != _UPRIGHT or turn or inverted:
+    if placement != _UPRIGHT or turn or inverted is not False:
         return None
     path = folder / f'page{".j2k" if data.startswith(_J2K_CODESTREAM) else _CODEC_FILES[codec]}'
     path.write_bytes(data)
@@ -636,7 +613,7 @@ def _recognize(
         msg = f'{name} is in {samples[6]}, which Tesseract does not read'
         raise ValueError(msg)
     shown = (samples[1], samples[0]) if placement[0] else (samples[0], samples[1])  # columns, rows as shown
-    exact = _lossless(samples, placement, name)
+    exact = _lossless(reader, obj, samples, placement, name)
     measure = asked.deskew_above is not None
     pixels = exact
     if pixels is None and measure:  # a codec's pixels, at their own resolution, as the page shows them

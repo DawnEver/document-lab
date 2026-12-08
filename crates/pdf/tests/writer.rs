@@ -509,3 +509,30 @@ fn a_compression_level_beyond_10_is_refused() {
 
 /// The filter the writer compresses its own streams with.
 const DEFLATE_FILTER: &[u8] = b"FlateDecode"; // spelling-ignore-line: the PDF name
+
+#[test]
+fn raw_image_samples_are_deflated_by_the_writer_at_its_level() {
+    let samples = vec![7u8; 64 * 64 * 3];
+    let raw = Image {
+        width: 64,
+        height: 64,
+        space: b"DeviceRGB",
+        bits: 8,
+        filter: None,
+        data: &samples,
+    };
+    let written = |level| {
+        let mut writer = Writer::new(Vec::new(), level).unwrap();
+        writer.image_page(&raw, (64.0, 64.0)).unwrap();
+        streams(writer.finish().unwrap()).remove(0)
+    };
+    let (stored, deflated) = (written(0), written(LEVEL));
+    assert_eq!(stored.0.as_deref(), Some(DEFLATE_FILTER));
+    assert_eq!(deflated.0.as_deref(), Some(DEFLATE_FILTER));
+    assert_eq!((&stored.2, &deflated.2), (&samples, &samples));
+    assert!(
+        deflated.1.len() < stored.1.len() / 10,
+        "{}",
+        deflated.1.len()
+    );
+}

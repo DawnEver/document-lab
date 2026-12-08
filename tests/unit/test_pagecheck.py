@@ -6,15 +6,31 @@ import pytest
 from document_lab.pagecheck import Break, Odd, audit, odd_shapes
 from document_lab.pdf import read_pdf
 
+#: PyMuPDF's bundled Droid Sans Fallback: it has an en dash, which the base-14 Helvetica written by default lacks.
+CJK = 'cjk'
 
-def _pdf(path, feet, *, running_head='EN 10083-1:2006 (E)', body=lambda n: f'Clause {n}. See EN 10002-1 and 642.'):
-    """One page per entry of ``feet`` (the text its foot prints, None for none), each with a running head and a body."""
+
+def _pdf(
+    path,
+    feet,
+    *,
+    running_head='EN 10083-1:2006 (E)',
+    body=lambda n: f'Clause {n}. See EN 10002-1 and 642.',
+    foot_font=None,
+):
+    """One page per entry of ``feet`` (the text its foot prints, None for none), each with a running head and a body.
+
+    The feet are set in the bundled font ``foot_font`` names (embedded), else in base-14 Helvetica.
+    """
     doc = pymupdf.open()
     for n, foot in enumerate(feet, start=1):
         page = doc.new_page(width=400, height=560)
         page.insert_text((250, 30), running_head, fontsize=8)
         page.insert_text((60, 200), body(n), fontsize=10)
-        if foot is not None:
+        if foot is not None and foot_font is not None:
+            page.insert_font(fontname='foot', fontbuffer=pymupdf.Font(foot_font).buffer)
+            page.insert_text((190, 530), foot, fontsize=9, fontname='foot')
+        elif foot is not None:
             page.insert_text((190, 530), foot, fontsize=9)
     doc.save(path)
     return read_pdf(path)
@@ -58,9 +74,10 @@ def test_numbers_in_the_head_and_body_are_no_page_numbers(tmp_path):
     assert audit(read) == ()
 
 
-def test_a_number_between_dashes_or_beside_a_title_is_read(tmp_path):
-    # the base-14 Helvetica the fixture writes with has no en dash: pymupdf sets it as a middle dot, so the ASCII dash
-    read = _pdf(tmp_path / 'dash.pdf', [f'- {n} -' for n in (1, 2, 4, 5)])
+@pytest.mark.parametrize('dash', ['-', chr(0x2013)])  # the en dash drawn in a font that has one
+def test_a_number_between_dashes_or_beside_a_title_is_read(tmp_path, dash):
+    read = _pdf(tmp_path / 'dash.pdf', [f'{dash} {n} {dash}' for n in (1, 2, 4, 5)], foot_font=CJK)
+    assert any(f'{dash} 1 {dash}' in s.text for s in read.pages[0].spans)  # read back as drawn, no stand-in glyph
     assert audit(read) == (Break(page=3, expected=3, read=4),)
 
 

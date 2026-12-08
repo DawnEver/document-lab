@@ -91,14 +91,12 @@ class _Capture:
 
     def rows(self, index: int) -> np.ndarray:
         """Page ``index``'s pixels, ``(h, w, 3)`` uint8."""
-        width, height, space, components, bits, data, codec, *_ = self.reader.image(self.image(index).object)
-        if codec is not None or bits != 8 or components not in {1, 3}:  # noqa: PLR2004 -- 8-bit samples
-            msg = (
-                f'page {index + 1} of {self.path.name} is a {space} image of {components} x {bits}-bit samples'
-                f'{f" in {codec}" if codec else ""}: a capture is 8-bit gray or RGB, stored losslessly'
-            )
-            raise ValueError(msg)
-        pixels = np.frombuffer(data, dtype=np.uint8)[: width * height * components].reshape(height, width, components)
+        try:
+            width, height, components, data = self.reader.eight_bit(self.image(index).object)
+        except ValueError as refused:
+            msg = f'page {index + 1} of {self.path.name}: {refused}; a capture is gray or RGB, stored losslessly'
+            raise ValueError(msg) from refused
+        pixels = np.frombuffer(data, dtype=np.uint8).reshape(height, width, components)
         return np.repeat(pixels, 3, axis=2) if components == 1 else pixels
 
     def dpi(self, index: int) -> float:

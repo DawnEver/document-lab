@@ -1,8 +1,8 @@
 """Pixels as PNG (ISO/IEC 15948): 8-bit gray or RGB, each row as it is (filter 0), the rows deflated.
 
 :func:`encode` writes an image held whole. A writer streaming rows as they come (`document_lab.capture.export`)
-builds the same file from its parts: :data:`SIGNATURE`, :func:`header`, :func:`scanlines` deflated into ``IDAT``
-:func:`chunk` s, and an empty ``IEND``.
+builds the same file from its parts: :data:`SIGNATURE`, :func:`header`, :func:`scanlines` deflated by a
+:func:`deflater` into ``IDAT`` :func:`chunk` s, and an empty ``IEND``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Final
 
 import numpy as np
 
-__all__ = ['LEVEL', 'SIGNATURE', 'chunk', 'encode', 'header', 'scanlines']
+__all__ = ['LEVEL', 'SIGNATURE', 'chunk', 'deflater', 'encode', 'header', 'scanlines']
 
 SIGNATURE: Final = b'\x89PNG\r\n\x1a\n'
 LEVEL: Final = 6  # zlib's own default: a PNG of a page is written once and read many times
@@ -31,6 +31,11 @@ def header(width: int, height: int, channels: int) -> bytes:
         msg = f'a PNG here is gray or RGB: {channels} channels'
         raise ValueError(msg)
     return chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, _COLOR_TYPE[channels], 0, 0, 0))
+
+
+def deflater() -> zlib._Compress:
+    """A stream deflating scanlines at :data:`LEVEL` as they come: ``compress`` each part, ``flush`` at the end."""
+    return zlib.compressobj(LEVEL)
 
 
 def scanlines(rows: np.ndarray) -> bytes:

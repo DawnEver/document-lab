@@ -17,12 +17,12 @@ PACKAGE = Path(__file__).resolve().parents[2] / 'src' / 'document_lab'
 SCANNED = (*sorted((PACKAGE / 'capture').rglob('*.py')), PACKAGE / 'ocr.py')
 #: The lossless stream filters' names (ISO 32000-2 Table 6), full and abbreviated.
 FILTERS = frozenset(
-    ['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode']  # spelling-ignore-line: PDF names
-    + ['Fl', 'LZW', 'AHx', 'A85', 'RL']
+    {'FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode'}  # spelling-ignore-line: PDF
+    | {'Fl', 'LZW', 'AHx', 'A85', 'RL'}
 )
 
 
-def offences(source: str) -> list[str]:
+def findings(source: str) -> list[str]:
     """What ``source`` does that the writer owns: a ``zlib`` import, a stream filter's name as a string."""
     found = []
     for node in ast.walk(ast.parse(source)):
@@ -36,9 +36,9 @@ def offences(source: str) -> list[str]:
 
 
 def test_capture_and_ocr_hand_the_writer_raw_samples():
-    assert {str(p.relative_to(PACKAGE)): o for p in SCANNED if (o := offences(p.read_text(encoding='utf-8')))} == {}
+    assert {str(p.relative_to(PACKAGE)): o for p in SCANNED if (o := findings(p.read_text(encoding='utf-8')))} == {}
 
 
 def test_the_scan_reports_a_planted_zlib_import_and_filter_name():
-    planted = "import zlib\nfrom zlib import compress\nFILTER = 'FlateDecode'\nshort = '/AHx'\n"
-    assert offences(planted) == ['import zlib', 'from zlib import', "'FlateDecode'", "'/AHx'"]
+    planted = "import zlib\nfrom zlib import compress\nFILTER = 'FlateDecode'\nshort = '/AHx'\n"  # spelling-ignore-line
+    assert findings(planted) == ['import zlib', 'from zlib import', "'FlateDecode'", "'/AHx'"]  # spelling-ignore-line

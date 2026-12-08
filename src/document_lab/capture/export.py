@@ -1,10 +1,11 @@
 """A captured image to a PDF or a PNG, written as its rows arrive: a capture of any length costs a page of memory.
 
 :class:`PdfWriter` cuts pages at a page height -- or, ``'auto'``, on the reader's own page separators
-(`document_lab.capture.pages`) -- one image per page, pixels kept losslessly (deflated by the writer); each page goes to the file
-as it is cut (`document_lab._pdf`'s writer), so the document is never held whole. :class:`PngWriter` compresses rows
-as they come and fills the height in at the end. Both write ``<name>.part`` beside the target and rename it into place
-when closed -- also when the capture stopped early -- so a reader never sees a half-written file under the real name.
+(`document_lab.capture.pages`) -- one image per page, pixels kept losslessly (deflated by the writer); each page
+goes to the file as it is cut (`document_lab._pdf`'s writer), so the document is never held whole.
+:class:`PngWriter` compresses rows as they come and fills the height in at the end. Both write ``<name>.part``
+beside the target and rename it into place when closed -- also when the capture stopped early -- so a reader never
+sees a half-written file under the real name.
 
 Sizes are in pixels; ``dpi`` turns them into PDF points (72 per inch). The pages are images only: a text layer
 is `document_lab.ocr`'s, laid over the finished PDF.

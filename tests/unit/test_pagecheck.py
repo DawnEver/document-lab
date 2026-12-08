@@ -6,7 +6,6 @@ import pytest
 from document_lab.pagecheck import Break, Odd, audit, odd_shapes
 from document_lab.pdf import read_pdf
 
-
 #: PyMuPDF's bundled Droid Sans Fallback: it has an en dash, which the base-14 Helvetica written by default lacks.
 CJK = 'cjk'
 

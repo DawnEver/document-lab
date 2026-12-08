@@ -315,16 +315,21 @@ fn samples_with_no_eight_bit_gray_or_rgb_are_refused_by_name() {
             "00",
             "Indexed",
         ),
-        (
-            "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter [/AHx /DCTDecode]",
-            "00",
-            "DCTDecode",
-        ),
     ] {
         let error = image(1, dict, hex, &[]).eight_bit().unwrap_err();
         assert_eq!(error.kind, pdf::error::Kind::Invalid, "{error}");
         assert!(error.message.contains(named), "{error}");
     }
+    // A codec needs its own /Filter chain: `image` states /ASCIIHexDecode alone, and a second /Filter key is not read.
+    let jpeg = common::stream(
+        "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray \
+         /Filter [/ASCIIHexDecode /DCTDecode]",
+        "00>",
+    );
+    let file = File::open(common::one_page("", "", &[jpeg.as_str()]), b"").unwrap();
+    let error = file.image(5).unwrap().eight_bit().unwrap_err();
+    assert_eq!(error.kind, pdf::error::Kind::Invalid, "{error}");
+    assert!(error.message.contains("DCTDecode"), "{error}");
     let short = image(
         4,
         "/BitsPerComponent 8 /ColorSpace /DeviceGray",

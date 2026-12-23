@@ -281,3 +281,18 @@ def test_curves_of_one_color_that_run_as_one_band_are_refused_by_name(tmp_path):
     )
     with pytest.raises(InseparableCurves, match=r'3 curves .* x = 0'):
         raster_plot(_raster(tmp_path, spec, dpi=200))
+
+
+def test_a_page_of_images_alone_is_refused_by_name_not_read_as_holding_no_plot(tmp_path):
+    """Issue 172: a page drawing only an image (an exported figure) gave [] -- which reads as "no plot here"."""
+    import dataclasses  # noqa: PLC0415
+
+    from document_lab.pdf import read_pdf  # noqa: PLC0415
+    from document_lab.plot import RasterPlot, bars, plots  # noqa: PLC0415
+
+    spec = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]), [(lambda x: x, XS, RED)])
+    page = read_pdf(raster_pdf(tmp_path / 'raster.pdf', spec, 100)[0]).page(1)
+    for read in (plots, bars):
+        with pytest.raises(RasterPlot, match='only images'):
+            read(page)
+    assert plots(dataclasses.replace(page, figures=())) == []  # the control: with no image, it holds nothing

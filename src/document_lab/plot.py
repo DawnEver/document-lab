@@ -41,7 +41,8 @@ beside an annotation stays a point). Mark glyphs the reader joined into one span
 do not state where each stands: the page raises :class:`JoinedMarkers` rather than drop or guess them.
 
 In :func:`plots`, a frame whose curves are a RASTER image raises :class:`RasterPlot` (a silent empty result would
-read as "this plot has no curves"): read it with :func:`raster_plot` over ``pdf.read_raster``. A page on which
+read as "this plot has no curves"): read it with :func:`raster_plot` over ``pdf.read_raster``. So does a page that
+draws only images (no path, no visible text), in :func:`plots` and :func:`bars` alike. A page on which
 frames carry tick labels but none reads as a plot raises :class:`UnreadFrame` naming each. A drawn minus is a path
 that is wholly one short flat stroke: a flat stretch of a curve beside a label is not one. Secondary (right/top)
 axes are not read.
@@ -473,6 +474,7 @@ def plots(
         include_inkless=include_inkless,
         include_in_background_color=include_in_background_color,
     )
+    _refuse_images_alone(page)
     edges, dashes = _edges(page.paths), _dashes(page.paths)
     frames = _frames(edges)
     labels = _labels(page.spans, dashes)
@@ -1927,6 +1929,23 @@ def _is_rule(edge: _Edge, frame: BBox) -> bool:
     return edge.length <= TICK_MAX or edge.length >= GRID_SPAN * span or (anchored and edge.length >= span / 2)
 
 
+def _refuse_images_alone(page: Page) -> None:
+    """Raise :class:`RasterPlot` when ``page`` (as shown) draws images and nothing else: no path, no visible text.
+
+    No vector plot can stand on it, and an empty result would read as "no plot here": its plots, if any, are pixels.
+    """
+    if page.paths or not page.figures or any(span.render_mode != 3 for span in page.spans):  # noqa: PLR2004 -- 3: invisible
+        return
+    boxes = '; '.join(
+        str(tuple(round(v, 1) for v in f.provenance.bbox)) for f in page.figures if f.provenance.bbox is not None
+    )
+    msg = (
+        f'page {page.number} draws only images ({len(page.figures)}: {boxes}), no vector path: a plot there is a '
+        'raster; read it with raster_plot(read_raster(...))'
+    )
+    raise RasterPlot(msg)
+
+
 def _refuse_raster(page: Page, frame: BBox) -> None:
     for figure in page.figures:
         box = figure.provenance.bbox
@@ -2775,6 +2794,7 @@ def bars(
         include_inkless=include_inkless,
         include_in_background_color=include_in_background_color,
     )
+    _refuse_images_alone(page)
     edges, dashes = _edges(page.paths), _dashes(page.paths)
     frames = _frames(edges)
     outlined = [*_outline_words(_without_ticks(page.paths, frames)), *_stroke_words(page.paths)[0]]

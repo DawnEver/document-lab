@@ -523,8 +523,9 @@ def _paths(columns: tuple, cite: Callable[..., Provenance]) -> tuple[VectorPath,
             inkless,
             annotation,
             marked,
+            BBox(*clip),
         )
-        for stroke, width, dashes, phase, fill, rule, pattern, (hidden, inkless, annotation), marked in styles
+        for stroke, width, dashes, phase, fill, rule, pattern, (hidden, inkless, annotation), marked, clip in styles
     ]
     out = []
     for start, end, box, shut, group in zip(
@@ -535,7 +536,9 @@ def _paths(columns: tuple, cite: Callable[..., Provenance]) -> tuple[VectorPath,
         np.frombuffer(groups, dtype=np.int64).tolist(),
         strict=True,
     ):
-        stroke, width, dashes, phase, fill, even_odd, pattern, hidden, inkless, annotation, marked = painted[group]
+        stroke, width, dashes, phase, fill, even_odd, pattern, hidden, inkless, annotation, marked, clip = painted[
+            group
+        ]
         out.append(
             VectorPath(
                 points=xy[start:end],
@@ -554,6 +557,7 @@ def _paths(columns: tuple, cite: Callable[..., Provenance]) -> tuple[VectorPath,
                 annotation=annotation,
                 mark=_mark(marked),
                 artifact=marked[2],
+                clip=clip,
             )
         )
     return tuple(out)

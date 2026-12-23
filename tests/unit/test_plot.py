@@ -29,6 +29,7 @@ from tests.synthetic import (
     TICK_BAR,
     Axis,
     PlotSpec,
+    clipped_plots_pdf,
     draw_mark,
     draw_plot,
     hidden_layer,
@@ -1287,3 +1288,18 @@ def test_a_bar_fill_no_legend_entry_names_is_refused(tmp_path):
 def test_a_page_with_no_bars_has_no_bar_chart(tmp_path):
     spec = PlotSpec(PERCENT, PERCENT, [(lambda x: x / 2, XS, BLUE)])
     assert bars(_page_with(tmp_path, spec, lambda page: None)) == []
+
+
+def test_a_curve_clipped_to_its_frame_does_not_leak_into_the_plot_below(tmp_path):
+    """Issue 172: a curve drawn past its frame and clipped there; its hidden run crossed the next figure's frame and
+    was read as that plot's curve (the reader kept the whole path, which the clip only partly shows).
+    """
+    top = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]))
+    below = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]), frame=pymupdf.Rect(100, 400, 400, 600))
+    line = [(250.0, 500.0), (400.0, 100.0)]  # shown in the top frame from (325, 300); hidden below it
+    page = read_pdf(clipped_plots_pdf(tmp_path / 'clip.pdf', [top, below], [(FRAME, line)])).page(1)
+    upper, lower = sorted(plots(page), key=lambda p: p.frame.y0)
+    assert lower.curves == ()  # nothing the page shows is drawn there
+    (curve,) = upper.curves
+    assert curve.y == pytest.approx(4 * curve.x - 300, abs=0.5)  # data units: the shown run, x 75 to 100
+    assert curve.x.min() == pytest.approx(75, abs=0.5)

@@ -67,7 +67,7 @@ import itertools
 import math
 import re
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
@@ -88,7 +88,7 @@ from document_lab.ir import BBox, Page, Provenance, Raster, TextSpan, VectorPath
 from document_lab.numbers import parse_number
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
 __all__ = [
     'AmbiguousBars',
@@ -99,6 +99,7 @@ __all__ = [
     'Basis',
     'Curve',
     'HatchedBars',
+    'InseparableCurves',
     'JoinedMarkers',
     'LegendSample',
     'Markers',
@@ -216,6 +217,28 @@ OUTLINE_LENGTH: Final = 10.0
 #: median of their distances: IEEE-10012660's curves stand 0.92 to 1.0 widths apart there, a thin filled band under a
 #: curve 0.52 at its quartile (a sharp peak's inner side loops past the apex: the upper quantiles are no measure).
 PARALLEL: Final = 0.2
+#: A pixel column run thicker than this many times one stroke at its slope holds more than one curve: a band.
+BAND_THICK: Final = 1.5
+#: A curve continued across a junction or a gap misses its continuation by at most this many stroke widths...
+PAIR_GATE: Final = 1.5
+#: ...plus this share of the columns it bridges (an extrapolation misses more the farther it reaches).
+PAIR_SPAN: Final = 0.05
+#: The pairing of a junction's curves that fits best is taken when every other pairing of as many curves misfits by
+#: this many stroke widths more; else :class:`InseparableCurves`.
+PAIR_MARGIN: Final = 1.0
+#: The widest stretch (stroke widths) a curve is followed across where other ink hides it, and the longest band in
+#: which curves may end or begin together (each keeps its own ink up to it).
+GAP_STROKES: Final = 6.0
+#: The most curves one junction pairs: more are refused, never guessed.
+JUNCTION_MAX: Final = 6
+#: Two curves ending (or beginning) in one band, one rising and one falling at least this steeply (pixels per pixel),
+#: are one curve folding back over x (a loop's tip), joined there.
+FOLD_SLOPE: Final = 1.0
+#: A straight curve spanning under this share of the frame's width and of its height with an end at a glyph or a
+#: legend box is a legend's leader line or sample line, not a curve.
+LEADER_SPAN: Final = 0.3
+#: How near (points) a leader line's end comes to the glyph or legend box it ends at.
+LEADER_REACH: Final = 3.0
 
 
 #: How far apart (sRGB 0..1, per component) a bar's fill and a legend swatch's may be and still match.
@@ -255,6 +278,14 @@ class JoinedMarkers(ValueError):
 
 class NoCurveOfColor(ValueError):
     """A raster plot holds no curve of the color the caller asked :func:`raster_plot` for."""
+
+
+class InseparableCurves(ValueError):
+    """Curves of one color in a raster plot cannot be told apart where they meet.
+
+    They run as one band of ink, or their continuity across a junction fits more than one pairing: which curve is
+    which there is not known, so they are refused rather than returned merged or guessed.
+    """
 
 
 class UnreadableTickLabels(ValueError):
@@ -1932,12 +1963,16 @@ def raster_plot(
     and checked against those that read (:func:`_stated`). Positions snap to tick marks and grid lines as for vector
     plots.
 
-    Curves are the frame's ink less its grid lines (rows or columns inked across ``GRID_INK`` of it). Colored ink is
-    one curve per ``HUE_SECTOR`` (so two crossing curves of two colors stay two); dark ink is one curve per
-    connected component spanning ``CURVE_SPAN`` of the frame (dark curves that touch are one). A curve is sampled per
-    pixel column at each run's center, or every stroke width along a run longer than two (a steep stretch); a curve
-    that folds back over x (a loop) keeps both branches' samples, in column order. Each point carries one pixel's
-    extent in data units as its uncertainty.
+    Curves are the frame's ink less its grid lines (rows or columns inked across ``GRID_INK`` of it) and less a
+    legend box's outline. Colored ink is read per ``HUE_SECTOR`` (so two crossing curves of two colors stay two),
+    dark ink per connected component spanning ``CURVE_SPAN`` of the frame; either is then split into one curve per
+    curve drawn (:func:`_separated`): curves of one color that cross, touch or run close are followed through each
+    junction by their direction and curvature, and :class:`InseparableCurves` is raised, naming where, when that
+    cannot tell them apart. A straight piece shorter than ``LEADER_SPAN`` of the frame with an end at a glyph or a
+    legend box is a legend's leader or sample line, dropped. A curve is sampled per pixel column at each run's
+    center, or every stroke width along a run longer than two (a steep stretch); a curve that folds back over x (a
+    loop) keeps both branches' samples, in column order; no sample is taken where curves run as one. Each point
+    carries one pixel's extent in data units as its uncertainty.
 
     ``color`` (RGB, 0..1) keeps only the curves drawn in it: those of its ``HUE_SECTOR`` when it is colored, the
     dark ones when it is not; when none is, :class:`NoCurveOfColor` is raised rather than an empty plot returned.
@@ -1967,16 +2002,36 @@ def raster_plot(
     found = {'labels': labels, 'refusals': refusals, 'edges': edges}
     x_axis = _raster_axis('x', frame, values=x_values, scale=x_scale, **found)
     y_axis = _raster_axis('y', frame, values=y_values, scale=y_scale, **found)
-    masks, occluders = _curve_masks(ink, chroma, rgb, frame=frame, box=box, scale=scale)
+    legend_boxes = _legend_boxes(frame, edges)
+    masks, occluders, loose = _curve_masks(ink, chroma, rgb, frame=frame, box=box, scale=scale, boxes=legend_boxes)
     if color is not None:
-        masks = [m for m in masks if _sector(rgb[m].mean(axis=0)) == _sector(np.asarray(color, dtype=float))]
+        masks = [(m, b) for m, b in masks if _sector(rgb[m].mean(axis=0)) == _sector(np.asarray(color, dtype=float))]
         if not masks:
             where = tuple(round(v, 1) for v in frame)
             msg = f'no curve drawn in color {tuple(color)} inside the plot framed at {where}'
             raise NoCurveOfColor(msg)
+    ends = [*_glyph_boxes(loose, box, scale), *legend_boxes]
+    sx, sy = scale
+    span = (CURVE_SPAN * frame.width / sx, CURVE_SPAN * frame.height / sy)
+
+    def place(cols: tuple[int, int], rows: tuple[int, int]) -> str:
+        x0, x1 = box.x0 + cols[0] * sx, box.x0 + (cols[1] + 1) * sx
+        y0, y1 = box.y0 + rows[0] * sy, box.y0 + (rows[1] + 1) * sy
+        lo, hi = sorted(float(v) for v in x_axis.to_data(np.array([x0, x1])))
+        return (
+            f'x = {lo:.3g} to {hi:.3g} (page x {x0:.1f} to {x1:.1f} pt, y {y0:.1f} to {y1:.1f} pt) inside the plot '
+            f'framed at {tuple(round(v, 1) for v in frame)}'
+        )
+
+    parts = [
+        part
+        for mask, bridged in masks
+        for part, stroke in _separated(mask, bridged, span=span, place=place)
+        if not _leader(part, stroke, ends, frame=frame, box=box, scale=scale)
+    ]
     traced = (
         _traced(mask, occluders & ~mask, rgb=rgb, here=raster.provenance, scale=scale, axes=(x_axis, y_axis))
-        for mask in masks
+        for mask in parts
     )
     curves = tuple(c for c in traced if c.x.size)  # ink whose every run is half hidden yields no clean sample
     return Plot(frame, x_axis, y_axis, curves, (), (), raster.provenance.at(bbox=frame))
@@ -2031,6 +2086,21 @@ def _runs(row: np.ndarray) -> list[tuple[int, int]]:
     padded = np.concatenate(([False], row, [False]))
     change = np.flatnonzero(padded[1:] != padded[:-1])
     return list(zip(change[::2].tolist(), change[1::2].tolist(), strict=True))
+
+
+def _extents(labels: np.ndarray) -> np.ndarray:
+    """Per component of ``labels`` (:func:`_components`), its pixel box ``(row0, row1, col0, col1)``, inclusive."""
+    rr, cc = np.nonzero(labels)
+    lab = labels[rr, cc] - 1
+    n = int(labels.max())
+    out = np.empty((n, 4), dtype=np.int64)
+    out[:, 0], out[:, 2] = labels.shape
+    out[:, 1] = out[:, 3] = -1
+    np.minimum.at(out[:, 0], lab, rr)
+    np.maximum.at(out[:, 1], lab, rr)
+    np.minimum.at(out[:, 2], lab, cc)
+    np.maximum.at(out[:, 3], lab, cc)
+    return out
 
 
 def _components(mask: np.ndarray) -> np.ndarray:
@@ -2154,12 +2224,21 @@ def _stated(
 
 
 def _curve_masks(
-    ink: np.ndarray, chroma: np.ndarray, rgb: np.ndarray, *, frame: BBox, box: BBox, scale: tuple[float, float]
-) -> tuple[list[np.ndarray], np.ndarray]:
-    """One pixel mask per curve inside the frame, and every pixel that can hide a curve's ink.
+    ink: np.ndarray,
+    chroma: np.ndarray,
+    rgb: np.ndarray,
+    *,
+    frame: BBox,
+    box: BBox,
+    scale: tuple[float, float],
+    boxes: Sequence[BBox] = (),
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], np.ndarray, np.ndarray]:
+    """The curve ink inside the frame, what can hide a curve's ink, and the ink that is no curve's.
 
-    A mask is a hue sector of colored ink or a component of dark ink; what can hide ink is any ink, and everything
-    outside the frame's interior.
+    The curve ink is a pixel mask per hue sector of colored ink and per component of dark ink, each with its
+    :func:`_bridged` twin (what is connected across the removed grid lines). What can hide ink is any ink, and
+    everything outside the frame's interior. The rest is the interior's ink that is neither a curve nor a grid line:
+    lettering, markers. The outline of a legend box (``boxes``) is neither.
     """
     sx, sy = scale
     c0, c1 = math.ceil((frame.x0 + EDGE_TOL - box.x0) / sx), math.floor((frame.x1 - EDGE_TOL - box.x0) / sx)
@@ -2170,25 +2249,435 @@ def _curve_masks(
     grid_rows = mask[:, c0:c1].mean(axis=1) >= GRID_INK
     grid_cols = mask[r0:r1, :].mean(axis=0) >= GRID_INK
     mask &= ~grid_rows[:, None] & ~grid_cols[None, :]
+    xs = box.x0 + (np.arange(ink.shape[1]) + 0.5) * sx
+    ys = box.y0 + (np.arange(ink.shape[0]) + 0.5) * sy
+    for b in boxes:  # its outline, a point either side of each line
+        near_x = (xs >= b.x0 - 1) & (xs <= b.x1 + 1)
+        near_y = (ys >= b.y0 - 1) & (ys <= b.y1 + 1)
+        on_x = (np.abs(xs - b.x0) <= 1) | (np.abs(xs - b.x1) <= 1)
+        on_y = (np.abs(ys - b.y0) <= 1) | (np.abs(ys - b.y1) <= 1)
+        mask &= ~((on_y[:, None] & near_x[None, :]) | (near_y[:, None] & on_x[None, :]))
     span_x, span_y = CURVE_SPAN * (c1 - c0), CURVE_SPAN * (r1 - r0)
     colored = chroma > CHROMA_MIN
     sector = np.floor(((_hue(rgb) + HUE_SECTOR / 2) % 360) / HUE_SECTOR).astype(int)
     out = []
+    curve_ink = np.zeros(ink.shape, dtype=bool)
     classes = [mask & colored & (sector == k) for k in range(round(360 / HUE_SECTOR))]
     for k, cls in enumerate([*classes, mask & ~colored]):
         labels = _components(_bridged(cls, grid_rows, grid_cols))
-        kept = []
-        for label in range(1, int(labels.max()) + 1):
-            rr, cc = np.nonzero(labels == label)
-            if np.ptp(cc) + 1 >= span_x or np.ptp(rr) + 1 >= span_y:
-                kept.append((labels == label) & cls)
+        kept = [
+            labels == k + 1
+            for k, (a, b, c, d) in enumerate(_extents(labels))
+            if d - c + 1 >= span_x or b - a + 1 >= span_y
+        ]
         if not kept:
             continue
-        if k < len(classes):
-            out.append(np.logical_or.reduce(kept))
-        else:
-            out.extend(kept)
-    return out, ink | ~inside
+        for bridged in [np.logical_or.reduce(kept)] if k < len(classes) else kept:
+            out.append((bridged & cls, bridged))
+            curve_ink |= bridged
+    return out, ink | ~inside, mask & ~curve_ink
+
+
+@dataclass(eq=False)
+class _Chain:
+    """Pixel column runs linked one to one, column after column: a stretch of one curve, or a band of several."""
+
+    runs: list[int]
+    band: bool = False
+    #: The chains linked into its first run, and out of its last.
+    inputs: list[int] = field(default_factory=list)
+    outputs: list[int] = field(default_factory=list)
+
+
+class _Runs:
+    """The column runs of a mask, ``[lo, hi)`` each, and their links: runs in neighboring columns that overlap."""
+
+    def __init__(self, mask: np.ndarray) -> None:
+        col, lo, hi, first = [], [], [], [0]
+        for c in range(mask.shape[1]):
+            for a, b in _runs(mask[:, c]):
+                col.append(c)
+                lo.append(a)
+                hi.append(b)
+            first.append(len(col))
+        self.col, self.lo, self.hi = np.array(col, dtype=int), np.array(lo, dtype=int), np.array(hi, dtype=int)
+        self.succ: list[list[int]] = [[] for _ in col]
+        self.pred: list[list[int]] = [[] for _ in col]
+        for c in range(mask.shape[1] - 1):
+            for i in range(first[c], first[c + 1]):
+                for j in range(first[c + 1], first[c + 2]):
+                    if lo[i] < hi[j] and lo[j] < hi[i]:
+                        self.succ[i].append(j)
+                        self.pred[j].append(i)
+        self.center = (self.lo + self.hi - 1) / 2
+
+    def chains(self) -> list[_Chain]:
+        """The runs cut into chains wherever a run links to more or fewer than one run, or is linked so."""
+        chain_of = np.full(len(self.col), -1)
+        out: list[_Chain] = []
+        for i in range(len(self.col)):
+            if chain_of[i] >= 0:
+                continue
+            members = [i]
+            while len(self.succ[members[-1]]) == 1 and len(self.pred[self.succ[members[-1]][0]]) == 1:
+                members.append(self.succ[members[-1]][0])
+            chain_of[members] = len(out)
+            out.append(_Chain(members))
+        for chain in out:
+            chain.inputs = sorted({int(chain_of[p]) for p in self.pred[chain.runs[0]]})
+            chain.outputs = sorted({int(chain_of[s]) for s in self.succ[chain.runs[-1]]})
+        return out
+
+
+def _separated(
+    mask: np.ndarray,
+    bridged: np.ndarray,
+    *,
+    span: tuple[float, float],
+    place: Callable[[tuple[int, int], tuple[int, int]], str],
+) -> list[tuple[np.ndarray, float]]:
+    """``mask``, the ink of one color, as one mask per curve, each with the stroke width (pixels).
+
+    The ink's column runs (of ``bridged``: across removed grid lines) linked one to one make chains; a chain whose
+    runs are thicker than one stroke (``BAND_THICK``), or that two chains run into and two out of, is a BAND: curves
+    running as one, crossing or touching. Where chains meet -- a junction, its bands with it -- each curve entering
+    is paired with the one leaving that continues it: its direction and curvature, fit near the junction and
+    extrapolated across it, miss the other's by the least (within ``PAIR_GATE``). A curve hidden for a few strokes
+    (``GAP_STROKES``: under another color's ink) is paired across the gap alike. A band's pixels are no curve's.
+
+    Raises :class:`InseparableCurves` where two pairings fit within ``PAIR_MARGIN`` stroke widths of each other, and
+    where two curves or more end (or begin) in one band longer than ``GAP_STROKES`` strokes: run together, their ink
+    there is no one curve's. Two that end in it, one rising and one falling steeply, are one curve folding back (a
+    loop's tip): joined.
+    """
+    g = _Runs(bridged)
+    if not len(g.col):
+        return []
+    s = _Separation(g, place, span)
+    junctions = s.junctions()
+    pairs = [pair for junction in junctions for pair in s.paired(junction)] + s.across_gaps()
+    for i, j in pairs:
+        s.join(i, j)
+    for junction in junctions:
+        s.check_ends(junction, {i for i, _ in pairs}, {j for _, j in pairs})
+    groups: dict[int, list[int]] = defaultdict(list)
+    for k, chain in enumerate(s.chains):
+        if not chain.band:
+            groups[s.root(k)].append(k)
+    out = []
+    for members in groups.values():
+        part = np.zeros(mask.shape, dtype=bool)
+        for r in (r for k in members for r in s.kept(k)):
+            c = g.col[r]
+            part[g.lo[r] : g.hi[r], c] = mask[g.lo[r] : g.hi[r], c]
+        if part.any():
+            out.append((part, s.w))
+    return out
+
+
+def _union(n: int, joined: Sequence[tuple[int, int]]) -> Callable[[int], int]:
+    """The set each of ``n`` items is in, once the pairs ``joined`` are joined: a function of the item."""
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a, b in joined:
+        parent[find(a)] = find(b)
+    return find
+
+
+@dataclass
+class _Junction:
+    """Where chains meet: the curves entering it (by their end), leaving it (by their start), and its bands."""
+
+    entering: list[int] = field(default_factory=list)
+    leaving: list[int] = field(default_factory=list)
+    band: list[int] = field(default_factory=list)
+
+
+class _Separation:
+    """The chains of one color's ink (:func:`_separated`), the stroke width, and the curves they are joined into."""
+
+    def __init__(
+        self, g: _Runs, place: Callable[[tuple[int, int], tuple[int, int]], str], span: tuple[float, float]
+    ) -> None:
+        self.g, self.place, self.span = g, place, span
+        self.chains = g.chains()
+        thick_of = g.hi - g.lo
+        slope = np.zeros(len(g.col))
+        for chain in self.chains:
+            if len(chain.runs) > 1:
+                slope[chain.runs] = np.gradient(g.center[chain.runs])
+        body = [r for chain in self.chains if len(chain.runs) >= 3 for r in chain.runs]  # noqa: PLR2004 -- a slope
+        sample = body or list(range(len(g.col)))
+        self.w = max(float(np.median((thick_of[sample] - np.abs(slope[sample])) / np.hypot(1, slope[sample]))), 1.0)
+        self.thick = thick_of > BAND_THICK * (self.w * np.hypot(1, slope) + np.abs(slope))
+        self.trim = math.ceil(self.w)
+        for chain in self.chains:
+            chain.band = bool(chain.inputs or chain.outputs) and (
+                (len(chain.inputs) >= 2 and len(chain.outputs) >= 2)  # noqa: PLR2004 -- two in, two out: shared
+                or float(np.mean(self.thick[chain.runs])) > 0.5  # noqa: PLR2004 -- mostly thick
+                # between two junctions, too short to say where it heads once their strokes are trimmed off
+                or (bool(chain.inputs) and bool(chain.outputs) and len(chain.runs) < 2 * self.trim + 3)
+            )
+        self.curve = list(range(len(self.chains)))
+
+    def kept(self, k: int) -> list[int]:
+        """Chain ``k``'s runs less those at a linked end: thick, or within a stroke of the junction."""
+        chain, thick = self.chains[k], self.thick
+        a, b = 0, len(chain.runs)
+        if chain.inputs:
+            while a < b and thick[chain.runs[a]]:
+                a += 1
+            a += self.trim
+        if chain.outputs:
+            while b > a and thick[chain.runs[b - 1]]:
+                b -= 1
+            b -= self.trim
+        return chain.runs[a:b] if a < b else []
+
+    def ends(self, k: int) -> tuple[int, int]:
+        """The first and the last column of chain ``k``."""
+        return int(self.g.col[self.chains[k].runs[0]]), int(self.g.col[self.chains[k].runs[-1]])
+
+    def fit(self, k: int, side: Literal['start', 'end'], window: float) -> np.poly1d:
+        """Chain ``k`` near its ``side``: a line, or a parabola where its curvature shows over ``window`` columns."""
+        runs = self.kept(k) or self.chains[k].runs
+        runs = runs if side == 'start' else runs[::-1]
+        edge = self.g.col[runs[0]]
+        near = [r for r in runs if abs(self.g.col[r] - edge) <= window]
+        x, y = self.g.col[near].astype(float), self.g.center[near]
+        if np.ptp(x) < 1:
+            return np.poly1d([float(np.mean(y))])
+        line = np.poly1d(np.polyfit(x, y, 1))
+        if len(set(x.tolist())) < 5:  # noqa: PLR2004 -- a curvature needs more than a few columns
+            return line
+        parabola = np.poly1d(np.polyfit(x, y, 2))
+        return parabola if abs(parabola.coeffs[0]) * np.ptp(x) ** 2 / 8 >= 0.5 else line  # noqa: PLR2004 -- pixels
+
+    def cost(self, i: int, j: int) -> float | None:
+        """How far chain ``i`` (its end) and chain ``j`` (its start) miss each other across what lies between."""
+        ci, cj = self.ends(i)[1], self.ends(j)[0]
+        reach = max(cj - ci, 1)
+        window = max(8 * self.w, 2 * reach)
+        fi, fj = self.fit(i, 'end', window), self.fit(j, 'start', window)
+        miss = (abs(fi(cj) - fj(cj)) + abs(fi(ci) - fj(ci))) / 2
+        return float(miss) if miss <= PAIR_GATE * self.w + PAIR_SPAN * reach else None
+
+    def piece(self, k: int) -> bool:
+        """Whether chain ``k`` is a curve's stretch long enough to say where it heads."""
+        return not self.chains[k].band and len(self.kept(k)) >= 3  # noqa: PLR2004 -- a direction needs three columns
+
+    def where(self, band: Sequence[int], entering: Sequence[int], leaving: Sequence[int]) -> str:
+        """Where a junction lies: its bands, and a few strokes of each curve ending (entering) or beginning there."""
+        g, reach = self.g, GAP_STROKES * self.w
+        runs = [r for k in band for r in self.chains[k].runs]
+        runs += [r for k in entering for r in self.chains[k].runs if self.ends(k)[1] - g.col[r] <= reach]
+        runs += [r for k in leaving for r in self.chains[k].runs if g.col[r] - self.ends(k)[0] <= reach]
+        cols, rows = (int(g.col[runs].min()), int(g.col[runs].max())), (int(g.lo[runs].min()), int(g.hi[runs].max()))
+        return self.place(cols, rows)
+
+    def junctions(self) -> list[_Junction]:
+        """The junctions: the chains' terminals (start ``2k``, end ``2k + 1``) that links and bands join."""
+        joined = [(2 * k + 1, 2 * o) for k, chain in enumerate(self.chains) for o in chain.outputs]
+        joined += [(2 * k, 2 * k + 1) for k, chain in enumerate(self.chains) if chain.band]
+        find = _union(2 * len(self.chains), joined)
+        found: dict[int, _Junction] = defaultdict(_Junction)
+        for k, chain in enumerate(self.chains):
+            if chain.band:
+                found[find(2 * k)].band.append(k)
+            elif self.piece(k):
+                if chain.outputs:
+                    found[find(2 * k + 1)].entering.append(k)
+                if chain.inputs:
+                    found[find(2 * k)].leaving.append(k)
+        return list(found.values())
+
+    def paired(self, junction: _Junction) -> list[tuple[int, int]]:
+        """The curves entering ``junction`` paired with those leaving it (:func:`_paired`)."""
+        ins, outs = junction.entering, junction.leaving
+        if not ins or not outs:
+            return []
+
+        def here() -> str:
+            return self.where(junction.band, ins, outs)
+
+        if max(len(ins), len(outs)) > JUNCTION_MAX:
+            msg = f'{len(ins)} curves meet {len(outs)} at {here()}: too many to pair'
+            raise InseparableCurves(msg)
+        return _paired(ins, outs, self.cost, self.w, here)
+
+    def across_gaps(self) -> list[tuple[int, int]]:
+        """Each curve's free end paired with a free start at most ``GAP_STROKES`` strokes on, nearest first."""
+        ends = [k for k in range(len(self.chains)) if self.piece(k) and not self.chains[k].outputs]
+        starts = [k for k in range(len(self.chains)) if self.piece(k) and not self.chains[k].inputs]
+        gaps = sorted(
+            (c, i, j)
+            for i in ends
+            for j in starts
+            if 0 < self.ends(j)[0] - self.ends(i)[1] <= GAP_STROKES * self.w and (c := self.cost(i, j)) is not None
+        )
+        pairs: list[tuple[int, int]] = []
+        for c, i, j in gaps:
+            if any(i == a or j == b for a, b in pairs):
+                continue
+            rivals = [o for o, a, b in gaps if (a == i) != (b == j) and not any(a == p or b == q for p, q in pairs)]
+            if rivals and min(rivals) - c < PAIR_MARGIN * self.w:
+                msg = f'a curve hidden at {self.where([], [i], [j])} continues as more than one within a stroke width'
+                raise InseparableCurves(msg)
+            pairs.append((i, j))
+        return pairs
+
+    def root(self, k: int) -> int:
+        """The curve chain ``k`` is joined into."""
+        while self.curve[k] != k:
+            self.curve[k] = self.curve[self.curve[k]]
+            k = self.curve[k]
+        return k
+
+    def join(self, i: int, j: int) -> None:
+        """Chains ``i`` and ``j`` are one curve."""
+        self.curve[self.root(i)] = self.root(j)
+
+    def long(self, k: int) -> bool:
+        """Whether the curve chain ``k`` is joined into spans ``span`` (columns, rows) of the frame."""
+        g = self.g
+        runs = [r for m, ch in enumerate(self.chains) if not ch.band and self.root(m) == self.root(k) for r in ch.runs]
+        return np.ptp(g.col[runs]) + 1 >= self.span[0] or int(g.hi[runs].max() - g.lo[runs].min()) >= self.span[1]
+
+    def check_ends(self, junction: _Junction, matched_in: set[int], matched_out: set[int]) -> None:
+        """Two long curves or more ending (or beginning) unpaired in ``junction``: a loop's tip, or refused.
+
+        They are refused when the band they end in is longer than ``GAP_STROKES`` strokes.
+        """
+        band = junction.band
+        width = (max(self.ends(k)[1] for k in band) - min(self.ends(k)[0] for k in band) + 1) if band else 0
+        for verb, side, matched in (('end', junction.entering, matched_in), ('begin', junction.leaving, matched_out)):
+            tips = list({self.root(k): k for k in side if k not in matched and self.long(k)}.values())
+            if len(tips) < 2:  # noqa: PLR2004 -- one curve ending at another is a leader or a curve's end
+                continue
+            entering = side is junction.entering
+            slopes = [
+                float(
+                    self.fit(k, 'end' if entering else 'start', 8 * self.w).deriv()(self.ends(k)[1 if entering else 0])
+                )
+                for k in tips
+            ]
+            if len(tips) == 2 and slopes[0] * slopes[1] < 0 and min(map(abs, slopes)) >= FOLD_SLOPE:  # noqa: PLR2004
+                self.join(*tips)  # a loop's tip
+            elif width > GAP_STROKES * self.w:
+                where = self.where(band, tips if entering else [], [] if entering else tips)
+                msg = f'{len(tips)} curves of one color {verb} in one band of ink at {where}: they run as one there'
+                raise InseparableCurves(msg + ' and cannot be told apart')
+
+
+def _paired(
+    ins: Sequence[int],
+    outs: Sequence[int],
+    cost: Callable[[int, int], float | None],
+    stroke: float,
+    where: Callable[[], str],
+) -> list[tuple[int, int]]:
+    """The pairing of a junction's entering and leaving curves that misses by the least, each curve at most once.
+
+    Of pairings joining as many curves, the best must beat the next by ``PAIR_MARGIN`` strokes; one joining more
+    curves is preferred to one joining fewer (a curve that need not end, does not).
+    """
+    costs = {(i, j): c for i in ins for j in outs if (c := cost(i, j)) is not None}
+    best: dict[int, list[tuple[float, list[tuple[int, int]]]]] = defaultdict(list)
+
+    def walk(k: int, used: frozenset[int], total: float, chosen: list[tuple[int, int]]) -> None:
+        if k == len(ins):
+            best[len(chosen)].append((total, chosen))
+            return
+        walk(k + 1, used, total, chosen)
+        for j in outs:
+            if j not in used and (ins[k], j) in costs:
+                walk(k + 1, used | {j}, total + costs[ins[k], j], [*chosen, (ins[k], j)])
+
+    walk(0, frozenset(), 0.0, [])
+    most = max(best)
+    ranked = sorted(best[most], key=lambda t: t[0])
+    if len(ranked) > 1 and ranked[1][0] - ranked[0][0] < PAIR_MARGIN * stroke:
+        msg = (
+            f'{len(ins)} curves of one color meet at {where()} and their direction and curvature fit '
+            f'{len(ranked)} pairings within a stroke width: which continues which is not known'
+        )
+        raise InseparableCurves(msg)
+    return ranked[0][1]
+
+
+def _legend_boxes(frame: BBox, edges: Sequence[_Edge]) -> list[BBox]:
+    """Rectangles drawn inside the frame (a legend's box): four edges meeting at four corners.
+
+    Each edge is shorter than a grid line and longer than a glyph.
+    """
+    tol = 2 * EDGE_TOL
+
+    def inner(e: _Edge) -> bool:
+        across, first, last = (frame.height, frame.x0, frame.x1) if e.vertical else (frame.width, frame.y0, frame.y1)
+        return GLYPH_MAX <= e.length < GRID_SPAN * across and first + EDGE_TOL < e.at < last - EDGE_TOL
+
+    flat = sorted((e for e in edges if not e.vertical and inner(e)), key=lambda e: e.at)
+    upright = [e for e in edges if e.vertical and inner(e)]
+    out = []
+    for top, bottom in itertools.combinations(flat, 2):
+        if bottom.at - top.at < GLYPH_MAX or abs(top.lo - bottom.lo) > tol or abs(top.hi - bottom.hi) > tol:
+            continue
+        sides = [
+            any(abs(v.at - x) <= tol and abs(v.lo - top.at) <= tol and abs(v.hi - bottom.at) <= tol for v in upright)
+            for x in (top.lo, top.hi)
+        ]
+        if all(sides):
+            out.append(BBox(top.lo, top.at, top.hi, bottom.at))
+    return out
+
+
+def _glyph_boxes(loose: np.ndarray, box: BBox, scale: tuple[float, float]) -> list[BBox]:
+    """The boxes (page points) of the glyph-sized pieces of ``loose`` ink: lettering, a marker."""
+    sx, sy = scale
+    out = []
+    for r0, r1, c0, c1 in _extents(_components(loose)).tolist():
+        b = BBox(box.x0 + c0 * sx, box.y0 + r0 * sy, box.x0 + (c1 + 1) * sx, box.y0 + (r1 + 1) * sy)
+        if b.height <= GLYPH_MAX and b.width <= BLOB_MAX:
+            out.append(b)
+    return out
+
+
+def _leader(
+    part: np.ndarray,
+    stroke: float,
+    ends: Sequence[BBox],
+    *,
+    frame: BBox,
+    box: BBox,
+    scale: tuple[float, float],
+) -> bool:
+    """Whether ``part`` is a legend's leader or sample line.
+
+    It is: straight, short (``LEADER_SPAN``), an end at a glyph or a legend box (``ends``, within ``LEADER_REACH``).
+    """
+    sx, sy = scale
+    rr, cc = np.nonzero(part)
+    px, py = box.x0 + (cc + 0.5) * sx, box.y0 + (rr + 0.5) * sy
+    if not rr.size or np.ptp(px) >= LEADER_SPAN * frame.width or np.ptp(py) >= LEADER_SPAN * frame.height:
+        return False
+    cx, cy = px.mean(), py.mean()
+    _, vecs = np.linalg.eigh(np.cov(np.vstack([px - cx, py - cy])) if rr.size > 1 else np.eye(2))
+    along, across = vecs[:, 1], vecs[:, 0]
+    if np.abs((px - cx) * across[0] + (py - cy) * across[1]).max() > stroke * max(sx, sy):  # bends: no line
+        return False
+    t = (px - cx) * along[0] + (py - cy) * along[1]
+    tips = [(float(px[k]), float(py[k])) for k in (int(np.argmin(t)), int(np.argmax(t)))]
+    return any(
+        math.hypot(max(b.x0 - x, 0.0, x - b.x1), max(b.y0 - y, 0.0, y - b.y1)) <= LEADER_REACH
+        for x, y in tips
+        for b in ends
+    )
 
 
 def _bridged(mask: np.ndarray, grid_rows: np.ndarray, grid_cols: np.ndarray) -> np.ndarray:

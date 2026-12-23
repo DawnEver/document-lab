@@ -203,3 +203,81 @@ def test_a_curve_drawn_over_the_x_axis_from_the_origin_still_frames_the_plot(tmp
     assert (plot.frame.x0, plot.frame.x1, plot.frame.y1) == pytest.approx(
         (100, 400, 300), abs=1
     )  # not cut at the curve
+
+
+# Same-color curves (issue 172): a diode forward I-V figure draws one curve per temperature, all in one color, which
+# cross, touch and run close together. Each comes back as its own curve, or the reader refuses by name.
+
+XS_FINE = [float(x) for x in range(101)]
+
+
+def _one_per_curve(plot, curves):
+    """Each planted ``(fn, slope)`` matched to the recovered curve nearest it: one each, no curve left over.
+
+    Every point lies on its function within its pixel size, and the curve runs the whole width (a junction's gap aside).
+    """
+    assert len(plot.curves) == len(curves)
+    nearest = [min(plot.curves, key=lambda c, fn=fn: float(np.median(np.abs(c.y - fn(c.x))))) for fn, _ in curves]
+    assert len({id(c) for c in nearest}) == len(curves)
+    for curve, (fn, slope) in zip(nearest, curves, strict=True):
+        assert _within_pixels(curve, fn, slope(curve.x)).all()
+        assert curve.x.min() <= 2 and curve.x.max() >= 98  # data units of x: the whole curve
+    return nearest
+
+
+def test_crossing_curves_of_one_color_come_back_one_per_curve(tmp_path):
+    curves = [
+        (lambda x: x, lambda x: 1 + 0 * x),
+        (lambda x: 100 - x, lambda x: -1 + 0 * x),
+        (lambda x: 10 + 0.5 * x, lambda x: 0.5 + 0 * x),  # crosses the other two apart, at x = 20 and x = 60
+    ]
+    spec = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]), [(fn, XS, BLUE) for fn, _ in curves])
+    _one_per_curve(raster_plot(_raster(tmp_path, spec, dpi=200)), curves)
+
+
+def test_tangent_curves_of_one_color_part_the_way_they_came(tmp_path):
+    """Two curves touching at one point with one slope: their curvature, not their direction, says which is which."""
+    curves = [
+        (lambda x: 50 + 0.02 * (x - 50) ** 2, lambda x: 0.04 * (x - 50)),
+        (lambda x: 50 - 0.02 * (x - 50) ** 2, lambda x: -0.04 * (x - 50)),
+    ]
+    spec = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]), [(fn, XS_FINE, BLUE) for fn, _ in curves])
+    _one_per_curve(raster_plot(_raster(tmp_path, spec, dpi=200)), curves)
+
+
+def test_curves_of_one_color_running_close_at_one_end_come_back_apart(tmp_path):
+    """The diode figure's low-current end: five curves a stroke apart, fanning out (a Hough split took them as one)."""
+    curves = [
+        (lambda x, k=k: 10 + 1.0 * k + (0.15 + 0.15 * k) * x, lambda x, k=k: 0.15 + 0.15 * k + 0 * x) for k in range(5)
+    ]
+    spec = PlotSpec(Axis([0, 50, 100]), Axis([0, 50, 100]), [(fn, XS, BLUE) for fn, _ in curves])
+    _one_per_curve(raster_plot(_raster(tmp_path, spec, dpi=300)), curves)
+
+
+def test_legend_samples_and_a_leader_line_of_the_curves_color_are_no_curves(tmp_path):
+    """A boxed legend of sample lines and a label with a leader line to its curve, all in the curves' color."""
+    curves = [
+        (lambda x: 0.7 * x, lambda x: 0.7 + 0 * x),
+        (lambda x: 10 + 0.5 * x, lambda x: 0.5 + 0 * x),
+        (lambda x: 5 + 0.006 * x * x, lambda x: 0.012 * x),
+    ]
+    spec = PlotSpec(
+        Axis([0, 50, 100]),
+        Axis([0, 50, 100]),
+        [(fn, XS, BLUE) for fn, _ in curves],
+        legend=[('25 C', BLUE, None), ('125 C', BLUE, None), ('150 C', BLUE, None)],
+        legend_box=True,
+        leaders=[('Tj = 25', (15, 35), (5, 12.5), BLUE)],  # ends on the second curve
+    )
+    _one_per_curve(raster_plot(_raster(tmp_path, spec, dpi=200)), curves)
+
+
+def test_curves_of_one_color_that_run_as_one_band_are_refused_by_name(tmp_path):
+    """Three curves leaving one point together: over their first stroke widths no pixel tells them apart."""
+    from document_lab.plot import InseparableCurves  # noqa: PLC0415
+
+    spec = PlotSpec(
+        Axis([0, 50, 100]), Axis([0, 50, 100]), [(lambda x, k=k: 10 + 0.1 * k * x, XS, BLUE) for k in (1, 2, 3)]
+    )
+    with pytest.raises(InseparableCurves, match=r'3 curves .* x = 0'):
+        raster_plot(_raster(tmp_path, spec, dpi=200))

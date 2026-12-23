@@ -100,6 +100,12 @@ class PlotSpec:
     fragments: int = 1  # each curve drawn as this many polylines meeting end to end, every other one reversed
     #: Legend entries inside the frame's top right: (label, color, PDF dash string or None), a sample line each.
     legend: Sequence[tuple[str, tuple[float, float, float], str | None]] = ()
+    #: The legend entries drawn inside a box (a thin black rectangle around them).
+    legend_box: bool = False
+    #: Labels inside the frame, each with a leader line to the curve it names: (text, the label's data point -- its
+    #: baseline's left end --, the data point on the curve the leader ends at, the leader's color). The leader starts
+    #: :data:`LEADER_GAP` left of the label, at its middle height.
+    leaders: Sequence[tuple[str, tuple[float, float], tuple[float, float], tuple[float, float, float]]] = ()
     #: Tick labels drawn in the stroke font (:func:`stroke_text`): polylines only, no text, as TDK SIFERRIT N72 does.
     stroke_font: bool = False
     #: The frame is a filled, unstroked rectangle with grid lines inside it only, as sheets drawn in a design tool are.
@@ -117,6 +123,8 @@ class PlotSpec:
 
 #: A filled tick mark's thickness and length (points).
 TICK_BAR = (0.32, 1.8)
+#: Points between a leader line's start and the label it leads from.
+LEADER_GAP = 1.5
 
 
 def _tick(page: pymupdf.Page, spec: PlotSpec, a: tuple[float, float], b: tuple[float, float]) -> None:
@@ -398,6 +406,13 @@ def draw_plot(page: pymupdf.Page, spec: PlotSpec) -> None:
         x = spec.frame.x1 - 80
         page.draw_line((x, y), (x + 20, y), color=color, width=1.0, dashes=dashes)
         page.insert_text((x + 24, y + FONT_SIZE * 0.35), text, fontname='helv', fontsize=FONT_SIZE)
+    if spec.legend_box and spec.legend:
+        top, bottom = spec.frame.y0 + 4, spec.frame.y0 + 8 + 12 * len(spec.legend)
+        page.draw_rect(pymupdf.Rect(spec.frame.x1 - 84, top, spec.frame.x1 - 4, bottom), color=(0, 0, 0), width=0.5)
+    for text, at, on, color in spec.leaders:
+        lx, ly = to_page(spec, *at)
+        page.insert_text((lx, ly), text, fontname='helv', fontsize=FONT_SIZE)
+        page.draw_line((lx - LEADER_GAP, ly - FONT_SIZE * 0.35), to_page(spec, *on), color=color, width=1.0)
     for corners, color in spec.fills:
         page.draw_polyline([to_page(spec, x, y) for x, y in corners], color=None, fill=color, closePath=True)
     _draw_marks(page, spec)

@@ -356,6 +356,9 @@ pub struct PathEvent {
     pub marked: Marked,
     /// The clip in force; None: the page's alone.
     pub clip: Option<Rc<Clip>>,
+    /// The box its clip lies in, page space: the crop box narrowed by each clip's bounds (see the module). What
+    /// lies outside it is not seen; what lies inside it may still be hidden by a clip that is no rectangle.
+    pub clip_box: Rect,
     /// How it is composited.
     pub compositing: Compositing,
 }
@@ -1915,6 +1918,7 @@ impl Interpreter<'_> {
             },
             marked: self.marked(),
             clip: state.clips.clone(),
+            clip_box: state.clip,
             compositing: state.compositing.clone(),
         };
         self.out.events.push(Event::Path(event));

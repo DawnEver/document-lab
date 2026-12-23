@@ -507,6 +507,34 @@ def plot_pdf(path: Path, *specs: PlotSpec, outlined: bool = False) -> Path:
     return path
 
 
+def clipped_plots_pdf(
+    path: Path, specs: Sequence[PlotSpec], clipped: Sequence[tuple[pymupdf.Rect, Sequence[tuple[float, float]]]]
+) -> Path:
+    """One page drawing every plot of ``specs``, then each ``(clip, points)`` of ``clipped``: a red polyline (page
+    points) stroked under a clipping rectangle, as a sheet draws a curve past its frame and clips it there.
+    """
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    for spec in specs:
+        draw_plot(page, spec)
+    page.clean_contents()
+    height = page.rect.height
+    ops = []
+    for clip, points in clipped:
+        (x0, y0), *rest = ((x, height - y) for x, y in points)
+        line = ' '.join(f'{x:g} {y:g} l' for x, y in rest)
+        box = f'{clip.x0:g} {height - clip.y1:g} {clip.width:g} {clip.height:g} re W n'
+        ops.append(f'q {box} 1 0 0 RG 1 w {x0:g} {y0:g} m {line} S Q')
+    stream = doc.get_new_xref()
+    doc.update_object(stream, '<< >>')
+    doc.update_stream(stream, '\n'.join(ops).encode())
+    contents = ' '.join(f'{x} 0 R' for x in page.get_contents())
+    doc.xref_set_key(page.xref, 'Contents', f'[{contents} {stream} 0 R]')
+    doc.save(path)
+    doc.close()
+    return path
+
+
 #: Points around the frame a rasterized plot keeps, so its tick labels are inside the image.
 RASTER_MARGIN = 40.0
 

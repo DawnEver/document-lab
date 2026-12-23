@@ -306,6 +306,10 @@ class VectorPath:
     mark: Mark | None = None
     #: An ``/Artifact`` holds it (see :class:`TextSpan`).
     artifact: bool = False
+    #: The box its clip lies in -- the page's crop box narrowed by each clipping path's bounds: what of it lies
+    #: outside is not seen (a curve drawn past its frame and clipped there); what lies inside may still be hidden by
+    #: a clip that is no rectangle. None: its source states no clip.
+    clip: BBox | None = None
 
 
 @dataclass(frozen=True, slots=True)

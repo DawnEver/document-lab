@@ -18,16 +18,16 @@ the axis is cut at every tick where the data-per-point spacing (in the scale's u
 a break reads right, and an axis whose spacing is neither linear nor log10 maps linearly between each pair of
 labeled ticks. Ticks whose values are not strictly monotone along the axis are refused (``ValueError``).
 
-Every stroked open polyline inside the frame (a polyline drawn past the frame is clipped to it) that is not a tick,
-a grid line or the frame is a curve -- and so is a stroke drawn as the thin filled OUTLINE of itself (a sheet
-exported with its strokes turned to fills): an unstroked fill, no rectangle and bigger than a glyph, at least
-``OUTLINE_LENGTH`` times as long as wide, whose two sides -- from one end, where its outline turns back on itself,
-to the other -- run parallel, one width apart (within ``PARALLEL``), is read as the stroke along their centerline,
-that width wide, in its fill color; a filled shape whose sides part (a wedge, an area under a curve) is none --
-after fragments are joined: polylines of one style (stroke, width, dash array) whose ends meet (to ``JOIN_DIGITS``
-decimals) become one, unless more than two ends of that style meet there (ambiguous, left unjoined). A short
-horizontal curve (at most ``SAMPLE_MAX`` long) with a text span starting within ``SAMPLE_GAP`` right of it, at its
-height, is a legend sample: it goes to ``Plot.legend`` with that text, not to ``Plot.curves``.
+Every stroked open polyline inside the frame (a polyline drawn past the frame is clipped to it, and to the box its
+own clip lies in) that is not a tick, a grid line or the frame is a curve -- and so is a stroke drawn as the thin
+filled OUTLINE of itself (a sheet exported with its strokes turned to fills): an unstroked fill, no rectangle and
+bigger than a glyph, at least ``OUTLINE_LENGTH`` times as long as wide, whose two sides -- from one end, where its
+outline turns back on itself, to the other -- run parallel, one width apart (within ``PARALLEL``), is read as the
+stroke along their centerline, that width wide, in its fill color; a filled shape whose sides part (a wedge, an area
+under a curve) is none -- after fragments are joined: polylines of one style (stroke, width, dash array) whose ends
+meet (to ``JOIN_DIGITS`` decimals) become one, unless more than two ends of that style meet there (ambiguous, left
+unjoined). A short horizontal curve (at most ``SAMPLE_MAX`` long) with a text span starting within ``SAMPLE_GAP``
+right of it, at its height, is a legend sample: it goes to ``Plot.legend`` with that text, not to ``Plot.curves``.
 
 A data point drawn as a TEXT glyph (one of ``MARK_GLYPHS``, a filled span of its own whose center is inside the
 frame) is a marker at the center of its glyph box. The reader boxes a glyph by its font's ascent and descent across
@@ -1503,12 +1503,26 @@ def _curve_paths(frame: BBox, paths: Sequence[VectorPath]) -> list[VectorPath]:
     pieces = [
         piece
         for path in [*paths, *_outlined_strokes(here)]
-        if path.stroke is not None and not path.closed and len(path.points) >= 2  # noqa: PLR2004
-        for piece in _clipped(path, frame)
+        if path.stroke is not None
+        and not path.closed
+        and len(path.points) >= 2  # noqa: PLR2004
+        and (shown := _shown_in(frame, path.clip)) is not None
+        for piece in _clipped(path, shown)
     ]
     straight = [(piece, rules[0]) for piece in pieces if len(piece.points) == 2 and (rules := _edges([piece]))]  # noqa: PLR2004
     rules = {id(piece) for piece, edge in straight if _is_rule(edge, frame)} | _cut_grid(frame, straight)
     return [piece for piece in pieces if id(piece) not in rules]
+
+
+def _shown_in(frame: BBox, clip: BBox | None) -> BBox | None:
+    """Where in ``frame`` a path whose clip lies in ``clip`` can show: their overlap, or None where they do not meet.
+
+    A sheet clips a curve drawn past its frame; what the clip hides of it is no curve of a frame it runs on into.
+    """
+    if clip is None:
+        return frame
+    box = BBox(max(frame.x0, clip.x0), max(frame.y0, clip.y0), min(frame.x1, clip.x1), min(frame.y1, clip.y1))
+    return box if box.x0 < box.x1 and box.y0 < box.y1 else None
 
 
 def _outlined_strokes(paths: Sequence[VectorPath]) -> list[VectorPath]:
@@ -1543,6 +1557,7 @@ def _outlined_strokes(paths: Sequence[VectorPath]) -> list[VectorPath]:
                     closed=False,
                     provenance=path.provenance.at(bbox=_points_box(center.tolist())),
                     group=path.group,
+                    clip=path.clip,
                 )
             )
     return out
@@ -1679,7 +1694,7 @@ def _cut_grid(frame: BBox, straight: Sequence[tuple[VectorPath, _Edge]]) -> set[
 
 
 def _clipped(path: VectorPath, frame: BBox) -> list[VectorPath]:
-    """The runs of ``path`` inside the frame, each cut where it crosses the frame's edge.
+    """The runs of ``path`` inside the frame (or the part of it the path's clip shows), each cut at its edge.
 
     A sheet draws a curve past its frame and clips it there (DMEGC): the part inside is the curve. A path wholly
     inside (to ``EDGE_TOL``) is returned as it is.

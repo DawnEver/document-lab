@@ -117,7 +117,7 @@ type PathColumns<'py> = (
     Vec<StyleRow>,
 );
 /// How a painted path is painted: stroke color, line width, dashes, dash phase, fill color, even-odd, the fill's
-/// pattern (`tiling`, `shading`; None: one color), and its layer.
+/// pattern (`tiling`, `shading`; None: one color), its layer, its marked content and the box its clip lies in.
 type StyleRow = (
     Option<Vec<f64>>,
     f64,
@@ -128,6 +128,7 @@ type StyleRow = (
     Option<&'static str>,
     LayerRow,
     MarkedRow,
+    Box4,
 );
 /// An image: box, sample width and height, object number (None inline), the matrix `(a, b, c, d, e, f)` from its
 /// unit square to page space, how it shows its samples (`pdf::image::Placement`: turned, rows reversed, columns
@@ -476,6 +477,7 @@ impl Reader {
                         Some(pattern(PatternKind::Shading)),
                         layer(&shading.layer),
                         marked(shading.marked),
+                        box4(shading.bbox), // the box it may paint lies in its clip's
                     ));
                 }
                 Event::Text(_) => {}
@@ -991,6 +993,7 @@ fn style(path: &PathEvent) -> StyleRow {
             .map(|p| pattern(p.kind)),
         layer(&path.layer),
         marked(path.marked),
+        box4(path.clip_box),
     )
 }
 

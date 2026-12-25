@@ -38,22 +38,26 @@ _SHIPPED: Final = frozenset(
         'GIT-RESET',
         'GIT-STAGE-EVERYTHING',
         'GIT-STASH',
+        'HARNESS-OUTPUT-IS-NO-RECORD',  # gained 2026-12-25 with the dev-lab 5f673cbe relock
         'HEAVY-IS-THE-MAIN-SESSIONS',  # gained 2026-11-17 with dev-lab b9875921
         'HOOKS-ARE-WIRED',  # gained 2026-11-27 with dev-lab fa9d6f2b
         'HPC-THROUGH-THE-DOOR',  # gained 2026-11-07 with dev-lab 8c4ab734
         'LEDGER-WRITES-THROUGH-ITS-DOOR',  # gained 2026-11-26 with dev-lab 3a494be5
         'MACHINE-FILE-IS-RENDERED',  # gained 2026-11-21 with dev-lab 5e4e0334
+        'MAIN-CHECKOUT-STAYS-ON-INTEGRATION',  # gained 2026-12-25 with the dev-lab 5f673cbe relock
         'MAIN-ONLY-DOOR',  # gained 2026-11-22 with dev-lab 48085510
         'NO-BACKUP-COPIES',  # gained 2026-11-26 with dev-lab 3a494be5
         'OUTPUT-HOLDS-NO-CODE',  # gained 2026-11-22 with dev-lab e8646709
         'PUSH-FORCE',
         'PUSH-NO-VERIFY',
         'PUSH-REMOTE-DELETE',
+        'PYTHON-STDIN',  # gained 2026-12-25 with the dev-lab 5f673cbe relock
         'RECORDS-NEVER-LAND-IN-SCRATCH',  # gained 2026-12-07 with the toolchain relock
         'RECURSIVE-DELETE',
         'RECURSIVE-GREP',
         'REMOTE-WRITE-THROUGH-A-DOOR',
         'REPORTS-LIVE-IN-MEMORY',
+        'SESSION-WORKTREE-CAP',  # gained 2026-12-25 with the dev-lab 5f673cbe relock
         'SLEEP-POLL',  # gained 2026-12-07 with the toolchain relock
         'STATUS-VIA-DOORS',
         'SUBAGENT-NO-PUSH',
@@ -83,10 +87,6 @@ def test_every_rule_is_accounted_for_and_every_remedy_exists() -> None:
     agentguard.assert_every_rule_is_accounted_for(root=_ROOT, adoption=ADOPTION)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='dev-lab owns the over-budget texts: CI-CRON-NEEDS-CONSENT (336) and USER-FROZEN-FILES (670) exceed 320',
-)
 def test_every_refusal_fits_the_progressive_budget() -> None:
     injectedtext.assert_refusals_fit(DENY_RULES, ADOPTION.remedies)
 

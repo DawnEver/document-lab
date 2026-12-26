@@ -165,6 +165,13 @@ needs = { gpu = "gpu", formula = "formula" }
 produce = ["-m", "dev_lab.dev.verify", "--part", "{part}"]
 resources = ["gpu", "vendor", "papers", "reference", "ocr", "formula", "windows", "macos", "linux", "corpus"]
 
+# Each trunk build replaces the rolling prerelease with these wheels and the sdist (NATIVE-WHEELS-DECLARED).
+# The extension is built for the one Python of requires-python, not for the stable ABI.
+[tool.dev_lab.native]
+wheels = ["linux", "windows", "macos"]
+abi3 = false
+python = ["3.14"]
+
 # The family branch flow: integrate/main coordinates; main moves only by `integrate promote` (fast-forward).
 [tool.dev_lab.integrator]
 trunk = "main"
